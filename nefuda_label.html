@@ -322,7 +322,7 @@ document.addEventListener("change", e => {
     return;
   }
   if (el.dataset.f === "print") {
-    state.products[+el.dataset.p].print = el.checked; save(); renderPrintBar(); schedulePreview(); return;
+    state.products[+el.dataset.p].print = el.checked; syncChecks(); save(); renderPrintBar(); schedulePreview(); return;
   }
   if (el.dataset.f === "cat") { state.products[+el.dataset.p].cat = el.value; save(); renderPrintBar(); schedulePreview(); }
   if (el.id === "pdate") schedulePreview();
