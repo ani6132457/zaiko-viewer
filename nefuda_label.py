@@ -3,7 +3,7 @@
 値札シール作成タブ（HTML版）
 
 旧「値札シール作成エクセル(xlsm)」の置き換え。
-  - 楽天RMS 商品検索API(HYPE)で全商品の選択肢を裏で取得し、1日キャッシュ
+  - 楽天RMS 商品検索API(HYPE)で全商品の選択肢を裏で取得し、ファイルに保存して1週間使う
   - 画面(nefuda_label.html)は品番を入れた瞬間に選択肢を展開。入力はすべてブラウザ内で完結
   - LDW140Y(A4 / 28×14mm / 7列×20段=140面)の配置で印刷
 
@@ -24,8 +24,11 @@ import streamlit.components.v1 as components
 JST = timezone(timedelta(hours=9))
 RAKUTEN_ITEM_SEARCH_URL = "https://api.rms.rakuten.co.jp/es/2.0/items/search"
 SEARCH_HITS = 100          # 1回あたりの取得件数（APIの上限）
-CACHE_HOURS = 24           # 選択肢データを持っておく時間
-HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nefuda_label.html")
+SEARCH_WAIT = 0.4          # 1回ごとの待ち秒数（楽天のレート制限への配慮。ゆっくりでよい）
+CACHE_DAYS = 7             # 選択肢データを持っておく日数（過ぎたら裏で取り直す）
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+HTML_PATH = os.path.join(_BASE_DIR, "nefuda_label.html")
+CACHE_PATH = os.path.join(_BASE_DIR, "nefuda_variations_cache.json")  # 取得結果の保存先（.gitignore対象）
 
 # 旧エクセル「ブランド・カテゴリ変換表」のカテゴリ
 CATEGORIES = [
@@ -99,42 +102,76 @@ def _error_detail(resp) -> str:
         return (resp.text or "")[:300]
 
 
-def fetch_all_variations(auth_header: str):
+def fetch_all_variations(auth_header: str, progress=None):
     """
     商品検索APIで全商品を取得し {品番: [2段目の候補,...]} を返す。
-    失敗したら例外を投げる。
+    offset方式は1万件までしか取れないため、cursorMark方式（続きから取得）で全件を回す。
+    progress(取得済み件数, 全件数) を渡すと途中経過を知らせる。失敗したら例外を投げる。
     """
     headers = {"Authorization": auth_header}
-    result, offset, total = {}, 0, None
+    result, cursor, total, done = {}, "*", None, 0
     while True:
-        params = {"hits": SEARCH_HITS, "offset": offset}
+        params = {
+            "hits": SEARCH_HITS,
+            "cursorMark": cursor,
+            "sortKey": "manageNumber",
+            "sortOrder": "asc",
+        }
         resp = None
-        for attempt in range(5):
-            resp = requests.get(RAKUTEN_ITEM_SEARCH_URL, headers=headers, params=params, timeout=30)
-            if resp.status_code == 429:
+        for attempt in range(6):
+            try:
+                resp = requests.get(RAKUTEN_ITEM_SEARCH_URL, headers=headers, params=params, timeout=60)
+            except requests.RequestException:
+                time.sleep(3 * (attempt + 1))
+                continue
+            if resp.status_code in (429, 500, 502, 503, 504):
                 time.sleep(2 * (2 ** attempt))
                 continue
             break
+        if resp is None:
+            raise RuntimeError("楽天APIに接続できませんでした（通信エラーが続きました）")
         if resp.status_code != 200:
             raise RuntimeError(f"楽天APIエラー（HTTP {resp.status_code}）: {_error_detail(resp)}")
 
         body = resp.json()
         if total is None:
             total = body.get("numFound")
-        results = body.get("results") or body.get("items") or []
+        results = body.get("results") or []
         for r in results:
             item = r.get("item", r) if isinstance(r, dict) else {}
             mn = str(item.get("manageNumber") or "").strip()
             if mn:
                 result[mn] = build_variation_names(item)
+        done += len(results)
+        if progress:
+            progress(done, total)
 
-        offset += SEARCH_HITS
-        if not results or len(results) < SEARCH_HITS:
+        next_cursor = body.get("nextCursorMark")
+        if not results or not next_cursor or next_cursor == cursor:
             break
-        if total is not None and offset >= int(total):
-            break
-        time.sleep(0.3)  # レート制限への配慮
+        cursor = next_cursor
+        time.sleep(SEARCH_WAIT)
     return result
+
+
+def _load_cache_file():
+    """前回の取得結果を読み込む。無い・壊れている場合は (None, None)。"""
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        return saved["data"], datetime.fromisoformat(saved["fetched_at"])
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _save_cache_file(data, fetched_at):
+    try:
+        tmp = CACHE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"fetched_at": fetched_at.isoformat(), "data": data}, f, ensure_ascii=False)
+        os.replace(tmp, CACHE_PATH)
+    except Exception:  # noqa: BLE001
+        pass  # 保存できなくても画面はそのまま使える（次回起動時に取り直すだけ）
 
 
 # --------------------------------------------------------------
@@ -142,15 +179,22 @@ def fetch_all_variations(auth_header: str):
 # --------------------------------------------------------------
 @st.cache_resource
 def _store():
-    return {"data": None, "fetched_at": None, "fetching": False, "error": None, "lock": threading.Lock()}
+    data, fetched_at = _load_cache_file()
+    return {"data": data, "fetched_at": fetched_at, "fetching": False, "error": None,
+            "progress": (0, None), "lock": threading.Lock()}
 
 
 def _worker(store, auth_header):
     try:
-        data = fetch_all_variations(auth_header)
+        store["progress"] = (0, None)
+        def _progress(done, total):
+            store["progress"] = (done, total)
+        data = fetch_all_variations(auth_header, progress=_progress)
+        now = datetime.now(JST)
         store["data"] = data
-        store["fetched_at"] = datetime.now(JST)
+        store["fetched_at"] = now
         store["error"] = None
+        _save_cache_file(data, now)
     except Exception as e:  # noqa: BLE001
         store["error"] = str(e)
     finally:
@@ -164,7 +208,7 @@ def _ensure_fetch(auth_header, force=False):
             return store
         stale = (
             store["fetched_at"] is None
-            or datetime.now(JST) - store["fetched_at"] > timedelta(hours=CACHE_HOURS)
+            or datetime.now(JST) - store["fetched_at"] > timedelta(days=CACHE_DAYS)
         )
         if force or (stale and store["error"] is None):
             store["fetching"] = True
@@ -215,21 +259,25 @@ def render_nefuda_tab(auth_header_func):
                 st.rerun()  # 取得の進み具合を見るため、アプリ全体を1回だけ再実行
         with c2:
             if s["fetching"]:
-                st.info("楽天から全商品の選択肢を取得中です…（初回は数十秒かかります。入力は先に始められます）")
+                done, total = s["progress"]
+                prog = f"{done:,} / {total:,}件" if total else f"{done:,}件"
+                old = "（前回のデータで入力できます）" if s["data"] else "（取得が終わるまで2段目は手入力になります）"
+                st.info(f"楽天から全商品の選択肢を取得中です… {prog}　数分かかります{old}")
             elif s["error"]:
                 st.error(f"楽天データの取得に失敗しました。{s['error']}")
             elif s["data"] is not None:
+                nxt = s["fetched_at"] + timedelta(days=CACHE_DAYS)
                 st.caption(
-                    f"楽天データ：{len(s['data'])}商品（{s['fetched_at']:%m/%d %H:%M} 取得）。"
-                    "今日登録した新商品が出ないときは「楽天データを更新」を押してください。"
+                    f"楽天データ：{len(s['data']):,}商品（{s['fetched_at']:%m/%d %H:%M} 取得・次回の自動更新 {nxt:%m/%d}ごろ）。"
+                    "新商品が出ないときは「楽天データを更新」を押してください（数分かかります）。"
                 )
 
-        if s["fetching"]:
+        if s["data"] is None and s["fetching"]:
             status = "楽天データ取得中…"
         elif s["data"] is None:
             status = "楽天データなし（2段目は手入力）"
         else:
-            status = f"楽天データ {len(s['data'])}商品"
+            status = f"楽天データ {len(s['data']):,}商品"
 
         components.html(build_html(s["data"], status), height=1500, scrolling=True)
 

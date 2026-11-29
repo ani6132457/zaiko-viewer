@@ -1,2 +1,4 @@
 secrets.toml
 .streamlit/secrets.toml
+nefuda_variations_cache.json
+nefuda_variations_cache.json.tmp
