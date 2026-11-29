@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<style>
+  @page { size: A4 portrait; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: "Yu Gothic UI", "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; color: #222; }
+  body { padding: 4px 2px 40px; }
+
+  /* ---------- 入力画面 ---------- */
+  .bar { position: sticky; top: 0; z-index: 5; background: #fff; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+         padding: 8px 4px; border-bottom: 1px solid #ddd; font-size: 14px; }
+  .bar label { display: flex; gap: 6px; align-items: center; }
+  .bar .spacer { flex: 1; }
+  button { font: inherit; font-size: 14px; padding: 6px 12px; cursor: pointer; border: 1px solid #bbb; background: #fff; border-radius: 6px; }
+  button:hover { background: #f3f3f3; }
+  button.primary { background: #e04b4b; color: #fff; border-color: #e04b4b; }
+  button.primary:hover { background: #c93d3d; }
+  button.small { font-size: 12px; padding: 3px 8px; }
+  button.icon { border: none; background: none; color: #999; font-size: 16px; padding: 2px 6px; }
+  button.icon:hover { color: #e04b4b; background: none; }
+  input, select { font: inherit; font-size: 14px; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; background: #fff; }
+  input:focus, select:focus { outline: 2px solid #4a90e2; border-color: #4a90e2; }
+  .status { font-size: 12px; color: #666; }
+  .summary { font-weight: bold; }
+
+  .products { display: flex; flex-direction: column; gap: 10px; padding: 10px 4px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; background: #fafafa; }
+  .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .head .no { font-weight: bold; color: #888; width: 22px; }
+  .head select { width: 190px; }
+  .head .price { width: 110px; text-align: right; }
+  .head .code { width: 130px; font-weight: bold; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; }
+  .badge.ok { background: #e3f4e6; color: #22753a; }
+  .badge.ng { background: #fdecea; color: #b3261e; }
+  .badge.wait { background: #eef2f8; color: #49617f; }
+  .head .del { margin-left: auto; }
+  table.rows { margin: 8px 0 0 32px; border-collapse: collapse; }
+  table.rows th { font-size: 12px; color: #777; font-weight: normal; text-align: left; padding: 0 6px 2px; }
+  table.rows td { padding: 2px 6px 2px 0; }
+  .rows .l1 { width: 190px; }
+  .rows .l2 { width: 260px; }
+  .rows .qty { width: 70px; text-align: right; }
+  .addrow { margin: 4px 0 0 32px; }
+  .warn { color: #b3261e; font-size: 13px; padding: 0 4px; }
+
+  /* ---------- 印刷用ラベル ---------- */
+  h3.pv { font-size: 15px; margin: 18px 4px 6px; }
+  .pages { display: flex; flex-direction: column; gap: 12px; }
+  .page {
+    width: 210mm; height: 297mm; padding: 8.5mm 7mm; background: #fff;
+    display: grid; grid-template-columns: repeat(7, 28mm); grid-template-rows: repeat(20, 14mm);
+    overflow: hidden; page-break-after: always; break-after: page;
+  }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+  .label { width: 28mm; height: 14mm; padding: 0.6mm 1mm 0.4mm; display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+  .bc { width: 100%; height: 7.4mm; display: block; }
+  .txt { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.15;
+         font-family: "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; }
+  .t1 { height: 3.0mm; font-size: 6pt; }
+  .t2 { height: 3.2mm; font-size: 8pt; }
+  @media screen {
+    .preview { background: #e9e9e9; padding: 10px; border-radius: 8px; overflow-x: auto; }
+    .pages { zoom: 0.55; }
+    .page { box-shadow: 0 0 4px rgba(0,0,0,.25); }
+    .label { outline: 1px dashed #ccc; outline-offset: -1px; }
+  }
+  @media print {
+    body { padding: 0; }
+    .editor, h3.pv { display: none !important; }
+    .preview { padding: 0; }
+    .pages { gap: 0; }
+  }
+</style></head>
+<body>
+<div class="editor">
+  <div class="bar">
+    <button class="primary" id="btnAdd">＋ 商品を追加</button>
+    <label>印刷日 <input type="date" id="pdate"></label>
+    <span class="status" id="status"></span>
+    <span class="spacer"></span>
+    <span class="summary" id="summary"></span>
+    <button id="btnPrint">🖨️ 印刷</button>
+    <button id="btnTab">↗️ 別タブで開いて印刷</button>
+    <button id="btnClear">🗑️ 全部クリア</button>
+  </div>
+  <div class="products" id="products"></div>
+  <div id="warns"></div>
+</div>
+<h3 class="pv">印刷プレビュー <span class="status">（印刷設定：A4・倍率100%・余白なし・ヘッダーとフッターOFF）</span></h3>
+<div class="preview"><div class="pages" id="pages"></div></div>
+
+<script>
+const VAR_MAP = __VAR_MAP__;
+const CATEGORIES = __CATEGORIES__;
+const STATUS = __STATUS__;
+const TODAY = __TODAY__;
+const HAS_MAP = Object.keys(VAR_MAP).length > 0;
+const STORE_KEY = "nefuda_label_v1";
+const PER_PAGE = 140;
+const MIN_PT = { t1: 3.5, t2: 4.0 };
+
+// ---------------- 状態 ----------------
+let state = { products: [] };
+function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} }
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(STORE_KEY) || "null"); if (s && Array.isArray(s.products)) state = s; } catch (e) {}
+}
+function newProduct(cat) { return { cat: cat || "", price: "", code: "", expandedFor: null, rows: [] }; }
+function newRow(l1, l2) { return { l1: l1 || "", l2: l2 || "", qty: "" }; }
+
+// ---------------- 品番 → 選択肢 ----------------
+function lookup(code) { return Object.prototype.hasOwnProperty.call(VAR_MAP, code) ? VAR_MAP[code] : null; }
+function applyCode(p, code) {
+  const old = p.code;
+  p.code = code;
+  const names = code ? lookup(code) : null;
+  const hasQty = p.rows.some(r => String(r.qty).trim() !== "");
+  if (names) {
+    if (p.expandedFor === code) return false;
+    if (hasQty && !confirm("品番が変わったので、入力済みの行を「" + code + "」の選択肢で置き換えます。よろしいですか？")) {
+      p.expandedFor = code; return false;
+    }
+    p.rows = (names.length ? names : [""]).map(n => newRow(code, n));
+    p.expandedFor = code;
+    return true;
+  }
+  // 楽天に無い（または入力途中）
+  if (p.expandedFor && p.expandedFor !== code && !hasQty) {
+    p.rows = code ? [newRow(code, "")] : [];
+    p.expandedFor = null;
+    return true;
+  }
+  if (p.rows.length === 0 && code.length >= 7) { p.rows = [newRow(code, "")]; return true; }
+  // 1段目が古い品番のままの行は新しい品番に合わせる
+  let changed = false;
+  p.rows.forEach(r => { if (old && r.l1 === old) { r.l1 = code; changed = true; } });
+  return changed;
+}
+function badgeFor(p) {
+  const c = p.code.trim();
+  if (!c) return "";
+  const names = lookup(c);
+  if (names) return `<span class="badge ok">楽天 ${names.length || 1}件</span>`;
+  if (!HAS_MAP) return `<span class="badge wait">楽天データなし（手入力）</span>`;
+  if (c.length >= 7) return `<span class="badge ng">楽天に未登録（2段目は手入力）</span>`;
+  return "";
+}
+
+// ---------------- 描画 ----------------
+const $ = id => document.getElementById(id);
+function esc(t) { return String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function catOptions(sel) {
+  return `<option value="">カテゴリを選択</option>` + CATEGORIES.map(([c, n]) =>
+    `<option value="${c}" ${c === sel ? "selected" : ""}>${c}（${esc(n)}）</option>`).join("");
+}
+function rowsHtml(p, pi) {
+  if (!p.rows.length) return "";
+  return `<table class="rows"><tr><th>1段目</th><th>2段目</th><th>枚数</th><th></th></tr>` +
+    p.rows.map((r, ri) => `<tr>
+      <td><input class="l1" data-p="${pi}" data-r="${ri}" data-f="l1" value="${esc(r.l1)}"></td>
+      <td><input class="l2" data-p="${pi}" data-r="${ri}" data-f="l2" value="${esc(r.l2)}"></td>
+      <td><input class="qty" data-p="${pi}" data-r="${ri}" data-f="qty" inputmode="numeric" value="${esc(r.qty)}"></td>
+      <td><button class="icon" title="この行を削除" data-act="delrow" data-p="${pi}" data-r="${ri}">✕</button></td>
+    </tr>`).join("") + `</table>`;
+}
+function cardHtml(p, pi) {
+  return `<div class="card" data-p="${pi}">
+    <div class="head">
+      <span class="no">${pi + 1}</span>
+      <select data-p="${pi}" data-f="cat">${catOptions(p.cat)}</select>
+      <input class="price" data-p="${pi}" data-f="price" inputmode="numeric" placeholder="金額（円）" value="${esc(p.price)}">
+      <input class="code" data-p="${pi}" data-f="code" placeholder="品番" value="${esc(p.code)}">
+      <span class="bdg" data-p="${pi}">${badgeFor(p)}</span>
+      <button class="small del" data-act="delprod" data-p="${pi}">この商品を削除</button>
+    </div>
+    <div class="rowsbox" data-p="${pi}">${rowsHtml(p, pi)}</div>
+    <div class="addrow"><button class="small" data-act="addrow" data-p="${pi}">＋ 行を追加</button></div>
+  </div>`;
+}
+function renderAll() {
+  $("products").innerHTML = state.products.map(cardHtml).join("");
+  schedulePreview();
+}
+function renderRows(pi) {
+  const box = document.querySelector(`.rowsbox[data-p="${pi}"]`);
+  if (box) box.innerHTML = rowsHtml(state.products[pi], pi);
+}
+function renderBadge(pi) {
+  const b = document.querySelector(`.bdg[data-p="${pi}"]`);
+  if (b) b.innerHTML = badgeFor(state.products[pi]);
+}
+
+// ---------------- 入力イベント ----------------
+document.addEventListener("input", e => {
+  const el = e.target, f = el.dataset.f;
+  if (!f) return;
+  const p = state.products[+el.dataset.p];
+  if (!p) return;
+  if (el.dataset.r !== undefined) {
+    let v = el.value;
+    if (f === "qty") { v = v.replace(/[^0-9０-９]/g, "").replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)); el.value = v; }
+    p.rows[+el.dataset.r][f] = v;
+  } else if (f === "code") {
+    const pi = +el.dataset.p;
+    if (applyCode(p, el.value.trim())) renderRows(pi);
+    renderBadge(pi);
+  } else if (f === "price") {
+    el.value = el.value.replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, "").slice(0, 5);
+    p.price = el.value;
+  }
+  save(); schedulePreview();
+});
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (el.dataset.f === "cat") { state.products[+el.dataset.p].cat = el.value; save(); schedulePreview(); }
+  if (el.id === "pdate") schedulePreview();
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const pi = +b.dataset.p, p = state.products[pi];
+  if (b.dataset.act === "delrow") { p.rows.splice(+b.dataset.r, 1); renderRows(pi); }
+  if (b.dataset.act === "addrow") {
+    p.rows.push(newRow(p.code, "")); renderRows(pi);
+    const ins = document.querySelectorAll(`.rowsbox[data-p="${pi}"] input.l2`); ins[ins.length - 1]?.focus();
+  }
+  if (b.dataset.act === "delprod") {
+    if (p.rows.some(r => r.qty) && !confirm(`${pi + 1}番目の商品を削除しますか？`)) return;
+    state.products.splice(pi, 1); renderAll();
+  }
+  save(); schedulePreview();
+});
+// Enter で次の入力欄へ（品番→最初の枚数、枚数→次の枚数）
+document.addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  const el = e.target, f = el.dataset && el.dataset.f;
+  if (!f) return;
+  e.preventDefault();
+  const all = Array.from(document.querySelectorAll("input.qty"));
+  if (f === "code") { document.querySelector(`.rowsbox[data-p="${el.dataset.p}"] input.qty`)?.focus(); return; }
+  if (f === "qty") {
+    const i = all.indexOf(el);
+    if (i >= 0 && i < all.length - 1) { all[i + 1].focus(); all[i + 1].select(); }
+    else $("btnAdd").click();
+    return;
+  }
+  const ins = Array.from(document.querySelectorAll(".products input, .products select"));
+  const i = ins.indexOf(el); if (i >= 0 && i < ins.length - 1) ins[i + 1].focus();
+});
+
+$("btnAdd").onclick = () => {
+  const last = state.products[state.products.length - 1];
+  state.products.push(newProduct(last ? last.cat : ""));
+  save(); renderAll();
+  const codes = document.querySelectorAll("input.code"); codes[codes.length - 1]?.focus();
+  window.scrollTo(0, document.body.scrollHeight);
+};
+$("btnClear").onclick = () => {
+  if (!state.products.length) return;
+  if (!confirm("入力した商品をすべて消します。よろしいですか？")) return;
+  state = { products: [newProduct("")] }; save(); renderAll();
+  document.querySelector("input.code")?.focus();
+};
+$("btnPrint").onclick = () => { if (!labelsCount()) { alert("枚数が入っていません。"); return; } window.print(); };
+$("btnTab").onclick = () => {
+  if (!labelsCount()) { alert("枚数が入っていません。"); return; }
+  const docHtml = `<!DOCTYPE html><html><head><meta charset="utf-8">${document.querySelector("style").outerHTML}
+    <style>.preview{background:none;padding:0}.pages{zoom:1}.label{outline:none}.page{box-shadow:none}</style></head>
+    <body><div class="preview">${$("pages").outerHTML}</div><script>window.onload=()=>window.print()<\/script></body></html>`;
+  const w = window.open(URL.createObjectURL(new Blob([docHtml], { type: "text/html" })), "_blank");
+  if (!w) alert("ポップアップがブロックされました。ブラウザの設定で許可してください。");
+};
+
+// ---------------- ラベル生成・プレビュー ----------------
+function barcodeValue(p, d) {
+  const price = String(p.price || "").trim();
+  if (!p.cat || !/^\d{1,5}$/.test(price) || !d) return "";
+  const [y, m, dd] = d.split("-");
+  return "O" + p.cat + y.slice(2) + price.padStart(5, "0") + m + dd;
+}
+function buildLabels() {
+  const d = $("pdate").value, labels = [], warns = [];
+  state.products.forEach((p, pi) => {
+    const total = p.rows.reduce((s, r) => s + (parseInt(r.qty, 10) || 0), 0);
+    if (!total) return;
+    const code = barcodeValue(p, d);
+    if (!code) { warns.push(`${pi + 1}番目（${esc(p.code) || "品番なし"}）：${!p.cat ? "カテゴリ" : "金額"}を入れてください`); return; }
+    p.rows.forEach(r => { const n = parseInt(r.qty, 10) || 0; for (let i = 0; i < n; i++) labels.push({ code, l1: r.l1, l2: r.l2 }); });
+  });
+  return { labels, warns };
+}
+let _lastCount = 0;
+function labelsCount() { return _lastCount; }
+
+// CODE39 パターン（9要素: 棒・空白の交互、1=太）
+const C39 = {
+ "0":"000110100","1":"100100001","2":"001100001","3":"101100000","4":"000110001",
+ "5":"100110000","6":"001110000","7":"000100101","8":"100100100","9":"001100100",
+ "A":"100001001","B":"001001001","C":"101001000","D":"000011001","E":"100011000",
+ "F":"001011000","G":"000001101","H":"100001100","I":"001001100","J":"000011100",
+ "K":"100000011","L":"001000011","M":"101000010","N":"000010011","O":"100010010",
+ "P":"001010010","Q":"000000111","R":"100000110","S":"001000110","T":"000010110",
+ "U":"110000001","V":"011000001","W":"111000000","X":"010010001","Y":"110010000",
+ "Z":"011010000","-":"010000101",".":"110000100"," ":"011000100","*":"010010100"
+};
+const WIDE = 3;
+function code39svg(text) {
+  const s = "*" + text + "*";
+  let x = 0, rects = "";
+  for (const ch of s) {
+    const p = C39[ch]; if (!p) continue;
+    for (let j = 0; j < 9; j++) {
+      const w = p[j] === "1" ? WIDE : 1;
+      if (j % 2 === 0) rects += `<rect x="${x}" y="0" width="${w}" height="10"/>`;
+      x += w;
+    }
+    x += 1;
+  }
+  x -= 1;
+  return `<svg class="bc" viewBox="0 0 ${x} 10" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><g fill="#000" shape-rendering="crispEdges">${rects}</g></svg>`;
+}
+function renderPreview() {
+  const { labels, warns } = buildLabels();
+  _lastCount = labels.length;
+  $("warns").innerHTML = warns.map(w => `<div class="warn">⚠️ ${w}</div>`).join("");
+  const pages = Math.ceil(labels.length / PER_PAGE);
+  $("summary").textContent = labels.length ? `ラベル ${labels.length}枚 ／ 用紙 ${pages}枚` : "";
+  const root = $("pages");
+  root.innerHTML = "";
+  const cache = {};
+  for (let pg = 0; pg < pages; pg++) {
+    let h = "";
+    for (let i = 0; i < PER_PAGE; i++) {
+      const lb = labels[pg * PER_PAGE + i];
+      if (!lb) { h += '<div class="label"></div>'; continue; }
+      if (!cache[lb.code]) cache[lb.code] = code39svg(lb.code);
+      h += `<div class="label">${cache[lb.code]}<div class="txt t1">${esc(lb.l1)}</div><div class="txt t2">${esc(lb.l2)}</div></div>`;
+    }
+    const page = document.createElement("div");
+    page.className = "page"; page.innerHTML = h; root.appendChild(page);
+  }
+  // はみ出す文字を自動で縮める（同じ文字は1回だけ計算）
+  const fit = {};
+  for (const cls of ["t1", "t2"]) {
+    root.querySelectorAll("." + cls).forEach(el => {
+      const t = el.textContent; if (!t) return;
+      const k = cls + "|" + t;
+      if (fit[k] === undefined) {
+        let pt = parseFloat(getComputedStyle(el).fontSize) * 0.75;
+        while (el.scrollWidth > el.clientWidth + 0.5 && pt > MIN_PT[cls]) { pt -= 0.25; el.style.fontSize = pt + "pt"; }
+        fit[k] = el.style.fontSize || "";
+      } else if (fit[k]) el.style.fontSize = fit[k];
+    });
+  }
+}
+let _pt = null;
+function schedulePreview() { clearTimeout(_pt); _pt = setTimeout(renderPreview, 250); }
+
+// ---------------- 起動 ----------------
+$("pdate").value = TODAY;
+$("status").textContent = STATUS;
+load();
+if (!state.products.length) state.products.push(newProduct(""));
+// 楽天データが後から届いた場合、未展開の品番を展開する
+state.products.forEach(p => { if (p.code && !p.expandedFor && lookup(p.code) && !p.rows.some(r => r.qty)) { p.expandedFor = null; applyCode(p, p.code); } });
+save();
+renderAll();
+</script>
+</body></html>
