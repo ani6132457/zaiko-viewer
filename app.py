@@ -26,6 +26,9 @@ import io
 import gspread
 from google.oauth2.service_account import Credentials as GoogleCredentials
 
+# 追加（値札シール作成タブ）
+from nefuda_label import render_nefuda_tab
+
 
 # ==========================
 # Tempostar CSV 読み込み
@@ -5972,8 +5975,8 @@ h1, h2, h3, h4,
 
     # ---------- タブ構成：大分類（テンポスター／ZOZO）→ 各機能タブ ----------
     _boot_step(92, "画面を組み立て中…")
-    tab_group_tempostar, tab_group_zozo, tab_group_amazon, tab_group_fetch = st.tabs(
-        ["🏬 テンポスター機能", "📦 ZOZO機能", "🛒 Amazon機能", "🌐 各モールCSV自動取得"]
+    tab_group_tempostar, tab_group_zozo, tab_group_amazon, tab_group_nefuda, tab_group_fetch = st.tabs(
+        ["🏬 テンポスター機能", "📦 ZOZO機能", "🛒 Amazon機能", "🏷️ 値札シール", "🌐 各モールCSV自動取得"]
     )
 
     with tab_group_tempostar:
@@ -6013,6 +6016,10 @@ h1, h2, h3, h4,
     with tab_group_amazon:
         with perf("Amazon機能"):
             render_amazon_tab(file_infos)
+
+    with tab_group_nefuda:
+        with perf("値札シール"):
+            render_nefuda_tab(_rakuten_auth_header)
 
     with tab_group_fetch:
         with perf("各モールCSV自動取得"):
