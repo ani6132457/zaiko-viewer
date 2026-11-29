@@ -42,6 +42,18 @@
   .rows .l2 { width: 260px; }
   .rows .qty { width: 70px; text-align: right; }
   .addrow { margin: 4px 0 0 32px; }
+  .blocks { margin: 8px 0 0 32px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .zone { min-width: 220px; min-height: 34px; padding: 4px 6px; border: 1.5px dashed #c8c8c8; border-radius: 8px;
+          background: #fff; display: flex; gap: 6px; align-items: center; }
+  .zone.over { border-color: #4a90e2; background: #f2f7fd; }
+  .zl { font-size: 12px; color: #888; margin-right: 2px; white-space: nowrap; }
+  .chip { cursor: grab; user-select: none; font-size: 13px; padding: 3px 10px; border-radius: 14px; border: 1px solid; white-space: nowrap; }
+  .chip:active { cursor: grabbing; }
+  .chip.c-code { background: #fff4e0; border-color: #f0b35a; color: #8a5300; }
+  .chip.c-axis { background: #e8f1fd; border-color: #8bb4ea; color: #1f4f8a; }
+  .chip.dragging { opacity: .35; }
+  .drop-mark { width: 3px; align-self: stretch; background: #4a90e2; border-radius: 2px; }
+  .hint { font-size: 12px; color: #999; }
   .warn { color: #b3261e; font-size: 13px; padding: 0 4px; }
 
   /* ---------- 印刷用ラベル ---------- */
@@ -113,38 +125,82 @@ function newProduct(cat) { return { cat: cat || "", price: "", code: "", expande
 function newRow(l1, l2) { return { l1: l1 || "", l2: l2 || "", qty: "" }; }
 
 // ---------------- 品番 → 選択肢 ----------------
+// VAR_MAP[品番] = { a: ["サイズ","カラー"], v: [["普通サイズ","A"], ...] }
 function lookup(code) { return Object.prototype.hasOwnProperty.call(VAR_MAP, code) ? VAR_MAP[code] : null; }
+
+// ---- ブロック配置（品番ごとに記憶） ----
+const LAYOUT_KEY = "nefuda_layouts_v1";
+function loadLayouts() { try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function saveLayout(code, L) { try { const all = loadLayouts(); all[code] = L; localStorage.setItem(LAYOUT_KEY, JSON.stringify(all)); } catch (e) {} }
+function allTokens(info) { return ["code"].concat(info.a.map((_, i) => "a" + i)); }
+function defaultLayout(info) { return { l1: ["code"], l2: info.a.map((_, i) => "a" + i) }; }
+function validLayout(L, info) {
+  if (!L || !Array.isArray(L.l1) || !Array.isArray(L.l2)) return false;
+  const a = L.l1.concat(L.l2).slice().sort().join(","), b = allTokens(info).slice().sort().join(",");
+  return a === b;
+}
+function layoutFor(code, info) { const L = loadLayouts()[code]; return validLayout(L, info) ? L : defaultLayout(info); }
+function tokenLabel(t, info) { return t === "code" ? "品番" : (info.a[+t.slice(1)] || t); }
+function lineText(tokens, code, vals) {
+  return tokens.map(t => t === "code" ? code : (vals[+t.slice(1)] || "")).filter(x => String(x).trim() !== "").join(" ");
+}
+// ブロック配置から行を作り直す（同じバリエーションの枚数は引き継ぐ）
+function buildRows(p, info, oldRows) {
+  const L = p.layout, old = oldRows || [];
+  if (!info.v.length) return [Object.assign(newRow(lineText(L.l1, p.code, []), lineText(L.l2, p.code, [])), { vi: 0, qty: (old.find(r => r.vi === 0) || {}).qty || "" })];
+  const rows = info.v.map((vals, i) => {
+    const prev = old.find(r => r.vi === i);
+    return { l1: lineText(L.l1, p.code, vals), l2: lineText(L.l2, p.code, vals), qty: prev ? prev.qty : "", vi: i };
+  });
+  // 「行を追加」で足した行（楽天のバリエーション以外）は残す
+  return rows.concat(old.filter(r => r.vi === undefined || r.vi === null));
+}
+
 function applyCode(p, code) {
   const old = p.code;
   p.code = code;
-  const names = code ? lookup(code) : null;
+  const info = code ? lookup(code) : null;
   const hasQty = p.rows.some(r => String(r.qty).trim() !== "");
-  if (names) {
+  if (info) {
     if (p.expandedFor === code) return false;
     if (hasQty && !confirm("品番が変わったので、入力済みの行を「" + code + "」の選択肢で置き換えます。よろしいですか？")) {
       p.expandedFor = code; return false;
     }
-    p.rows = (names.length ? names : [""]).map(n => newRow(code, n));
+    p.layout = layoutFor(code, info);
+    p.rows = buildRows(p, info, []);
     p.expandedFor = code;
     return true;
   }
   // 楽天に無い（または入力途中）
   if (p.expandedFor && p.expandedFor !== code && !hasQty) {
     p.rows = code ? [newRow(code, "")] : [];
-    p.expandedFor = null;
+    p.expandedFor = null; p.layout = null;
     return true;
   }
   if (p.rows.length === 0 && code.length >= 7) { p.rows = [newRow(code, "")]; return true; }
-  // 1段目が古い品番のままの行は新しい品番に合わせる
   let changed = false;
   p.rows.forEach(r => { if (old && r.l1 === old) { r.l1 = code; changed = true; } });
   return changed;
 }
+
+// ブロックを動かしたとき
+function relayout(pi, newL) {
+  const p = state.products[pi], info = lookup(p.expandedFor);
+  if (!info) return;
+  if (p.rows.some(r => r.m) && !confirm("手で直した行があります。ブロックの配置で上書きしますか？\n（キャンセルするとブロックの配置を元に戻します）")) {
+    renderRows(pi); return;
+  }
+  p.layout = newL;
+  p.rows = buildRows(p, info, p.rows);  // 枚数と「行を追加」で足した行は引き継ぐ
+  saveLayout(p.expandedFor, newL);
+  renderRows(pi); save(); schedulePreview();
+}
+
 function badgeFor(p) {
   const c = p.code.trim();
   if (!c) return "";
-  const names = lookup(c);
-  if (names) return `<span class="badge ok">楽天 ${names.length || 1}件</span>`;
+  const info = lookup(c);
+  if (info) return `<span class="badge ok">楽天 ${info.v.length || 1}件</span>`;
   if (!HAS_MAP) return `<span class="badge wait">楽天データなし（手入力）</span>`;
   if (c.length >= 7) return `<span class="badge ng">楽天に未登録（2段目は手入力）</span>`;
   return "";
@@ -157,9 +213,17 @@ function catOptions(sel) {
   return `<option value="">カテゴリを選択</option>` + CATEGORIES.map(([c, n]) =>
     `<option value="${c}" ${c === sel ? "selected" : ""}>${c}（${esc(n)}）</option>`).join("");
 }
+function blocksHtml(p, pi) {
+  const info = p.expandedFor ? lookup(p.expandedFor) : null;
+  if (!info || !p.layout || !validLayout(p.layout, info)) return "";
+  const zone = (line, label) => `<div class="zone" data-p="${pi}" data-line="${line}"><span class="zl">${label}</span>` +
+    p.layout[line].map(t => `<span class="chip ${t === "code" ? "c-code" : "c-axis"}" draggable="true" data-p="${pi}" data-t="${t}">${esc(tokenLabel(t, info))}</span>`).join("") +
+    `</div>`;
+  return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}<span class="hint">ブロックをドラッグして1段目・2段目を入れ替え</span></div>`;
+}
 function rowsHtml(p, pi) {
   if (!p.rows.length) return "";
-  return `<table class="rows"><tr><th>1段目</th><th>2段目</th><th>枚数</th><th></th></tr>` +
+  return blocksHtml(p, pi) + `<table class="rows"><tr><th>1段目</th><th>2段目</th><th>枚数</th><th></th></tr>` +
     p.rows.map((r, ri) => `<tr>
       <td><input class="l1" data-p="${pi}" data-r="${ri}" data-f="l1" value="${esc(r.l1)}"></td>
       <td><input class="l2" data-p="${pi}" data-r="${ri}" data-f="l2" value="${esc(r.l2)}"></td>
@@ -203,7 +267,9 @@ document.addEventListener("input", e => {
   if (el.dataset.r !== undefined) {
     let v = el.value;
     if (f === "qty") { v = v.replace(/[^0-9０-９]/g, "").replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)); el.value = v; }
-    p.rows[+el.dataset.r][f] = v;
+    const row = p.rows[+el.dataset.r];
+    row[f] = v;
+    if (f === "l1" || f === "l2") row.m = true;
   } else if (f === "code") {
     const pi = +el.dataset.p;
     if (applyCode(p, el.value.trim())) renderRows(pi);
@@ -274,6 +340,56 @@ $("btnTab").onclick = () => {
   const w = window.open(URL.createObjectURL(new Blob([docHtml], { type: "text/html" })), "_blank");
   if (!w) alert("ポップアップがブロックされました。ブラウザの設定で許可してください。");
 };
+
+
+// ---------------- ブロックのドラッグ ----------------
+let _drag = null;
+document.addEventListener("dragstart", e => {
+  const c = e.target.closest && e.target.closest(".chip");
+  if (!c) return;
+  _drag = { p: +c.dataset.p, t: c.dataset.t };
+  e.dataTransfer.effectAllowed = "move";
+  try { e.dataTransfer.setData("text/plain", c.dataset.t); } catch (err) {}
+  setTimeout(() => c.classList.add("dragging"), 0);
+});
+document.addEventListener("dragend", () => {
+  _drag = null;
+  document.querySelectorAll(".chip.dragging").forEach(x => x.classList.remove("dragging"));
+  document.querySelectorAll(".zone.over").forEach(x => x.classList.remove("over"));
+  document.querySelectorAll(".drop-mark").forEach(x => x.remove());
+});
+function dropIndex(zone, x) {
+  const chips = Array.from(zone.querySelectorAll(".chip:not(.dragging)"));
+  for (let i = 0; i < chips.length; i++) {
+    const r = chips[i].getBoundingClientRect();
+    if (x < r.left + r.width / 2) return { i, before: chips[i] };
+  }
+  return { i: chips.length, before: null };
+}
+document.addEventListener("dragover", e => {
+  const z = e.target.closest && e.target.closest(".zone");
+  if (!z || !_drag || +z.dataset.p !== _drag.p) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  document.querySelectorAll(".zone.over").forEach(x => { if (x !== z) x.classList.remove("over"); });
+  z.classList.add("over");
+  document.querySelectorAll(".drop-mark").forEach(x => x.remove());
+  const { before } = dropIndex(z, e.clientX);
+  const mark = document.createElement("span"); mark.className = "drop-mark";
+  if (before) z.insertBefore(mark, before); else z.appendChild(mark);
+});
+document.addEventListener("drop", e => {
+  const z = e.target.closest && e.target.closest(".zone");
+  if (!z || !_drag || +z.dataset.p !== _drag.p) return;
+  e.preventDefault();
+  const pi = _drag.p, t = _drag.t, p = state.products[pi];
+  const { i } = dropIndex(z, e.clientX);
+  const L = { l1: p.layout.l1.filter(x => x !== t), l2: p.layout.l2.filter(x => x !== t) };
+  L[z.dataset.line].splice(i, 0, t);
+  _drag = null;
+  if (JSON.stringify(L) === JSON.stringify(p.layout)) { renderRows(pi); return; }
+  relayout(pi, L);
+});
 
 // ---------------- ラベル生成・プレビュー ----------------
 function barcodeValue(p, d) {
@@ -366,7 +482,11 @@ $("status").textContent = STATUS;
 load();
 if (!state.products.length) state.products.push(newProduct(""));
 // 楽天データが後から届いた場合、未展開の品番を展開する
-state.products.forEach(p => { if (p.code && !p.expandedFor && lookup(p.code) && !p.rows.some(r => r.qty)) { p.expandedFor = null; applyCode(p, p.code); } });
+state.products.forEach(p => {
+  const info = p.code ? lookup(p.code) : null;
+  if (!info || p.rows.some(r => r.qty)) return;
+  if (!p.expandedFor || !p.layout || !validLayout(p.layout, info)) { p.expandedFor = null; applyCode(p, p.code); }
+});
 save();
 renderAll();
 </script>

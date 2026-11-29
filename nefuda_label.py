@@ -28,6 +28,7 @@ SEARCH_WAIT = 0.4          # 1回ごとの待ち秒数（楽天のレート制�
 CACHE_DAYS = 7             # 選択肢データを持っておく日数（過ぎたら裏で取り直す）
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HTML_PATH = os.path.join(_BASE_DIR, "nefuda_label.html")
+CACHE_VERSION = 2          # 保存データの形式（選択肢を項目別に持つ）
 CACHE_PATH = os.path.join(_BASE_DIR, "nefuda_variations_cache.json")  # 取得結果の保存先（.gitignore対象）
 
 # 旧エクセル「ブランド・カテゴリ変換表」のカテゴリ
@@ -51,45 +52,62 @@ DROP_VALUES = {"ONESIZE"}
 # --------------------------------------------------------------
 # 楽天RMS 商品APIの応答 → 2段目の候補
 # --------------------------------------------------------------
-def build_variation_names(item: dict):
+def build_variation_parts(item: dict):
     """
-    商品1件の情報から、楽天ページの選択肢の並び順で
-    「選択肢1 選択肢2」の文字列リストを作る（ONESIZEは省く）。
+    商品1件の情報から、ブロック表示用に選択肢を項目別に分けて返す。
+      {"a": ["サイズ", "カラー"],              # 項目名（ブロック名）
+       "v": [["普通サイズ", "A"], ...]}         # 楽天ページの並び順のバリエーション
+    ONESIZE などの省く値は "" にし、全部が "" の項目はブロックごと消す。
     """
     selectors = item.get("variantSelectors") or []
     variants = item.get("variants") or {}
 
-    order = []
+    axes = []  # (key, 表示名, {値: 並び順})
     for sel in selectors:
         key = sel.get("key")
+        name = str(sel.get("displayName") or key or "").strip() or "選択肢"
         values = [v.get("displayValue") for v in (sel.get("values") or [])]
-        order.append((key, {val: i for i, val in enumerate(values)}))
+        axes.append((key, name, {val: i for i, val in enumerate(values)}))
+    if not axes:  # 選択肢の定義が無い場合は selectorValues のキーから作る
+        keys = []
+        for v in variants.values():
+            for k in ((v or {}).get("selectorValues") or {}):
+                if k not in keys:
+                    keys.append(k)
+        axes = [(k, str(k), {}) for k in keys]
 
     rows = []
     for idx, (_sku, v) in enumerate(variants.items()):
         sv = (v or {}).get("selectorValues") or {}
-        parts, sort_key = [], []
-        if order:
-            for key, pos in order:
-                val = sv.get(key)
-                if val is None:
-                    continue
-                sort_key.append(pos.get(val, 9999))
-                if str(val).strip().upper() in DROP_VALUES:
-                    continue
-                parts.append(str(val).strip())
-        else:
-            parts = [str(x).strip() for x in sv.values()
-                     if str(x).strip().upper() not in DROP_VALUES]
-        rows.append((tuple(sort_key), idx, " ".join(p for p in parts if p)))
-
+        vals, sort_key = [], []
+        for key, _name, pos in axes:
+            val = sv.get(key)
+            sort_key.append(pos.get(val, 9999) if val is not None else 9999)
+            val = "" if val is None else str(val).strip()
+            vals.append("" if val.upper() in DROP_VALUES else val)
+        rows.append((tuple(sort_key), idx, vals))
     rows.sort()
-    names, seen = [], set()
-    for _, _, name in rows:
-        if name not in seen:
-            seen.add(name)
-            names.append(name)
-    return names
+
+    # 全バリエーションで空の項目（ONESIZEだけ等）は落とす
+    keep = [i for i in range(len(axes)) if any(r[2][i] for r in rows)]
+    names = [axes[i][1] for i in keep]
+    # 項目名の重複を避ける
+    seen = {}
+    for i, n in enumerate(names):
+        if n in seen:
+            seen[n] += 1
+            names[i] = f"{n}{seen[n]}"
+        else:
+            seen[n] = 1
+
+    out, dup = [], set()
+    for _, _, vals in rows:
+        vv = [vals[i] for i in keep]
+        t = tuple(vv)
+        if t not in dup:
+            dup.add(t)
+            out.append(vv)
+    return {"a": names, "v": out}
 
 
 def _error_detail(resp) -> str:
@@ -104,7 +122,7 @@ def _error_detail(resp) -> str:
 
 def fetch_all_variations(auth_header: str, progress=None):
     """
-    商品検索APIで全商品を取得し {品番: [2段目の候補,...]} を返す。
+    商品検索APIで全商品を取得し {品番: {"a": 項目名, "v": バリエーション}} を返す。
     offset方式は1万件までしか取れないため、cursorMark方式（続きから取得）で全件を回す。
     progress(取得済み件数, 全件数) を渡すと途中経過を知らせる。失敗したら例外を投げる。
     """
@@ -137,7 +155,7 @@ def fetch_all_variations(auth_header: str, progress=None):
             item = r.get("item", r) if isinstance(r, dict) else {}
             mn = str(item.get("manageNumber") or "").strip()
             if mn:
-                result[mn] = build_variation_names(item)
+                result[mn] = build_variation_parts(item)
         done += len(results)
         if progress:
             progress(done, total)
@@ -155,6 +173,8 @@ def _load_cache_file():
     try:
         with open(CACHE_PATH, "r", encoding="utf-8") as f:
             saved = json.load(f)
+        if saved.get("version") != CACHE_VERSION:
+            return None, None  # 古い形式は使わない（自動で取り直す）
         return saved["data"], datetime.fromisoformat(saved["fetched_at"])
     except Exception:  # noqa: BLE001
         return None, None
@@ -164,7 +184,8 @@ def _save_cache_file(data, fetched_at):
     try:
         tmp = CACHE_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"fetched_at": fetched_at.isoformat(), "data": data}, f, ensure_ascii=False)
+            json.dump({"version": CACHE_VERSION, "fetched_at": fetched_at.isoformat(), "data": data},
+                      f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, CACHE_PATH)
     except Exception:  # noqa: BLE001
         pass  # 保存できなくても画面はそのまま使える（次回起動時に取り直すだけ）
