@@ -111,12 +111,8 @@ def fetch_all_variations(auth_header: str, progress=None):
     headers = {"Authorization": auth_header}
     result, cursor, total, done = {}, "*", None, 0
     while True:
-        params = {
-            "hits": SEARCH_HITS,
-            "cursorMark": cursor,
-            "sortKey": "manageNumber",
-            "sortOrder": "asc",
-        }
+        # ※ cursorMark 使用時は sortKey / sortOrder を付けるとエラー(IE1004)になる
+        params = {"hits": SEARCH_HITS, "cursorMark": cursor}
         resp = None
         for attempt in range(6):
             try:
