@@ -57,6 +57,12 @@
   .zgroup { display: flex; flex-direction: column; gap: 3px; }
   .sepl { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
   .sepn { color: #999; }
+  .bulk { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
+  .bulktxt { width: 90px; font-size: 13px; padding: 2px 6px; }
+  .bulk button.small { padding: 2px 7px; }
+  .brbox { padding: 4px 8px; border: 1px solid #e2e2e2; border-radius: 8px; background: #fff; }
+  .brl { font-size: 13px; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .brtrig, .sptrig { width: 48px; font-size: 13px; padding: 2px 6px; text-align: center; }
   .sep { width: 56px; font-size: 13px; padding: 2px 6px; text-align: center; }
   th.gap, td.gap { width: 36px; }
   button.rowdel { color: #b3261e; border-color: #e3b6b2; }
@@ -149,31 +155,96 @@ const LAYOUT_KEY = "nefuda_layouts_v1";
 function loadLayouts() { try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveLayout(code, L) { try { const all = loadLayouts(); all[code] = L; localStorage.setItem(LAYOUT_KEY, JSON.stringify(all)); } catch (e) {} }
 function allTokens(info) { return ["code"].concat(info.a.map((_, i) => "a" + i)); }
-function defaultLayout(info) { return { l1: ["code"], l2: info.a.map((_, i) => "a" + i), sep: { l1: " ", l2: " " } }; }
+function defaultLayout(info) { return { l1: ["code"], l2: info.a.map((_, i) => "a" + i), sep: { l1: " ", l2: " " }, br: { on: false, trig: "-" }, sp: { on: false, trig: "" } }; }
 function sepNote(v) { return v === "" ? "（なし）" : v === " " ? "（半角スペース）" : v === "　" ? "（全角スペース）" : /^\s+$/.test(v) ? "（スペース）" : ""; }
+// 「A-ブラック」→「【A】ブラック」（頭が英数字1文字＋指定記号のときだけ）
+function brOf(L) { const b = (L && L.br) || {}; return { on: !!b.on, trig: typeof b.trig === "string" ? b.trig : "-" }; }
+function bracketize(v, br) {
+  if (!br || !br.on || !br.trig) return v;
+  const chars = Array.from(br.trig).map(c => c.replace(/[\\\]\[^-]/g, "\\$&")).join("");
+  const re = new RegExp("^([A-Za-z0-9Ａ-Ｚａ-ｚ０-９])[" + chars + "](.+)$");
+  const m = String(v).match(re);
+  return m ? `【${m[1]}】${m[2]}` : v;
+}
 function sepOf(L, line) { return (L && L.sep && typeof L.sep[line] === "string") ? L.sep[line] : " "; }
+// 選択肢の分割（記号は前のブロックの末尾に残す）
+function spOf(L) { const p = (L && L.sp) || {}; return { on: !!p.on, trig: typeof p.trig === "string" ? p.trig : "" }; }
+function splitKeep(v, trig) {
+  v = String(v ?? "");
+  if (!trig) return [v];
+  const set = new Set(Array.from(trig)), out = [];
+  let cur = "";
+  for (const ch of v) { cur += ch; if (set.has(ch)) { out.push(cur); cur = ""; } }
+  if (cur !== "" || !out.length) out.push(cur);
+  return out;
+}
+function cloneLayout(L) {
+  return { l1: L.l1.slice(), l2: L.l2.slice(), sep: { l1: sepOf(L, "l1"), l2: sepOf(L, "l2") }, br: brOf(L), sp: spOf(L) };
+}
+// 各項目が何ブロックに分かれるか
+function partCounts(info, L) {
+  const sp = spOf(L), br = brOf(L);
+  return info.a.map((_, i) => {
+    if (!sp.on || !sp.trig) return 1;
+    let n = 1;
+    for (const vals of info.v) n = Math.max(n, splitKeep(bracketize(vals[i] || "", br), sp.trig).length);
+    return n;
+  });
+}
+function expectedTokens(info, L) {
+  const out = ["code"];
+  partCounts(info, L).forEach((n, i) => { if (n > 1) for (let k = 0; k < n; k++) out.push(`a${i}p${k}`); else out.push(`a${i}`); });
+  return out;
+}
 function validLayout(L, info) {
   if (!L || !Array.isArray(L.l1) || !Array.isArray(L.l2)) return false;
-  const a = L.l1.concat(L.l2).slice().sort().join(","), b = allTokens(info).slice().sort().join(",");
+  const a = L.l1.concat(L.l2).slice().sort().join(","), b = expectedTokens(info, L).slice().sort().join(",");
   return a === b;
+}
+// 分割の設定が変わったときにブロックを組み直す（できるだけ今の配置を保つ）
+function normalizeLayout(L, info) {
+  L = cloneLayout(L);
+  if (validLayout(L, info)) return L;
+  const base = ["code"].concat(info.a.map((_, i) => "a" + i));
+  const seen = new Set();
+  const collapse = arr => arr.map(t => t.replace(/^(a\d+)p\d+$/, "$1")).filter(t => base.includes(t) && !seen.has(t) && seen.add(t));
+  L.l1 = collapse(L.l1); L.l2 = collapse(L.l2);
+  base.forEach(t => { if (!seen.has(t)) (t === "code" ? L.l1.unshift(t) : L.l2.push(t)); });
+  const counts = partCounts(info, L);
+  const expand = arr => arr.flatMap(t => { const m = t.match(/^a(\d+)$/); if (!m || counts[+m[1]] <= 1) return [t]; return Array.from({ length: counts[+m[1]] }, (_, k) => `a${m[1]}p${k}`); });
+  L.l1 = expand(L.l1); L.l2 = expand(L.l2);
+  return L;
 }
 function layoutFor(code, info) {
   const L = loadLayouts()[code];
-  if (!validLayout(L, info)) return defaultLayout(info);
-  return { l1: L.l1, l2: L.l2, sep: { l1: sepOf(L, "l1"), l2: sepOf(L, "l2") } };
+  if (!L || !Array.isArray(L.l1) || !Array.isArray(L.l2)) return defaultLayout(info);
+  return normalizeLayout(L, info);
 }
-function tokenLabel(t, info) { return t === "code" ? "品番" : (info.a[+t.slice(1)] || t); }
-function lineText(tokens, code, vals, sep) {
-  return tokens.map(t => t === "code" ? code : (vals[+t.slice(1)] || "")).filter(x => String(x).trim() !== "")
-    .join(typeof sep === "string" ? sep : " ");
+function tokenLabel(t, info) {
+  if (t === "code") return "品番";
+  const m = t.match(/^a(\d+)(?:p(\d+))?$/);
+  if (!m) return t;
+  const name = info.a[+m[1]] || t;
+  return m[2] === undefined ? name : `${name}${+m[2] + 1}`;
+}
+function tokenValue(t, code, vals, L) {
+  if (t === "code") return code;
+  const m = t.match(/^a(\d+)(?:p(\d+))?$/);
+  if (!m) return "";
+  const v = bracketize(vals[+m[1]] || "", brOf(L));   // 【】は分割前の先頭だけ
+  if (m[2] === undefined) return v;
+  return splitKeep(v, spOf(L).trig)[+m[2]] || "";
+}
+function lineText(tokens, code, vals, L, line) {
+  return tokens.map(t => tokenValue(t, code, vals, L)).filter(x => String(x).trim() !== "").join(sepOf(L, line));
 }
 // ブロック配置から行を作り直す（同じバリエーションの枚数は引き継ぐ）
 function buildRows(p, info, oldRows) {
   const L = p.layout, old = oldRows || [];
-  if (!info.v.length) return [Object.assign(newRow(lineText(L.l1, p.code, [], sepOf(L, "l1")), lineText(L.l2, p.code, [], sepOf(L, "l2"))), { vi: 0, qty: (old.find(r => r.vi === 0) || {}).qty || "" })];
+  if (!info.v.length) return [Object.assign(newRow(lineText(L.l1, p.code, [], L, "l1"), lineText(L.l2, p.code, [], L, "l2")), { vi: 0, qty: (old.find(r => r.vi === 0) || {}).qty || "" })];
   const rows = info.v.map((vals, i) => {
     const prev = old.find(r => r.vi === i);
-    return { l1: lineText(L.l1, p.code, vals, sepOf(L, "l1")), l2: lineText(L.l2, p.code, vals, sepOf(L, "l2")), qty: prev ? prev.qty : "", vi: i };
+    return { l1: lineText(L.l1, p.code, vals, L, "l1"), l2: lineText(L.l2, p.code, vals, L, "l2"), qty: prev ? prev.qty : "", vi: i };
   });
   // 「行を追加」で足した行（楽天のバリエーション以外）は残す
   return rows.concat(old.filter(r => r.vi === undefined || r.vi === null));
@@ -213,9 +284,9 @@ function relayout(pi, newL) {
   if (p.rows.some(r => r.m) && !confirm("手で直した行があります。ブロックの配置で上書きしますか？\n（キャンセルするとブロックの配置を元に戻します）")) {
     renderRows(pi); return;
   }
-  p.layout = newL;
+  p.layout = normalizeLayout(newL, info);
   p.rows = buildRows(p, info, p.rows);  // 枚数と「行を追加」で足した行は引き継ぐ
-  saveLayout(p.expandedFor, newL);
+  saveLayout(p.expandedFor, p.layout);
   renderRows(pi); save(); schedulePreview();
 }
 
@@ -241,8 +312,24 @@ function blocksHtml(p, pi) {
   if (!info || !p.layout || !validLayout(p.layout, info)) return "";
   const zone = (line, label) => `<div class="zgroup"><div class="zone" data-p="${pi}" data-line="${line}"><span class="zl">${label}</span>` +
     p.layout[line].map(t => `<span class="chip ${t === "code" ? "c-code" : "c-axis"}" draggable="true" data-p="${pi}" data-t="${t}">${esc(tokenLabel(t, info))}</span>`).join("") +
-    `</div><label class="sepl">区切り <input class="sep" data-p="${pi}" data-line="${line}" value="${esc(sepOf(p.layout, line))}" placeholder="なし" title="ブロックの間に入れる文字（空欄＝そのままつなげる）"><span class="sepn" data-p="${pi}" data-line="${line}">${sepNote(sepOf(p.layout, line))}</span></label></div>`;
-  return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}<span class="hint">ブロックをドラッグして入れ替え／区切りは空欄でつなげる・初期値はスペース</span></div>`;
+    `</div><label class="sepl">区切り <input class="sep" data-p="${pi}" data-line="${line}" value="${esc(sepOf(p.layout, line))}" placeholder="なし" title="ブロックの間に入れる文字（空欄＝そのままつなげる）"><span class="sepn" data-p="${pi}" data-line="${line}">${sepNote(sepOf(p.layout, line))}</span></label>` +
+    `<div class="bulk">一括 <input class="bulktxt" data-p="${pi}" data-line="${line}" placeholder="文字" title="${label}の全部の行に、この文字をまとめて追加・削除します">` +
+    `<button class="small" data-act="bulk" data-mode="pre" data-p="${pi}" data-line="${line}">前に追加</button>` +
+    `<button class="small" data-act="bulk" data-mode="post" data-p="${pi}" data-line="${line}">後ろに追加</button>` +
+    `<button class="small" data-act="bulk" data-mode="del" data-p="${pi}" data-line="${line}">削除</button></div></div>`;
+  const br = brOf(p.layout);
+  const ex = (() => { for (const vals of info.v) for (const v of vals) { const b = bracketize(v, { on: true, trig: br.trig }); if (b !== v) return `${esc(v)} → ${esc(b)}`; } return "該当する選択肢なし"; })();
+  const brBox = `<div class="zgroup brbox"><label class="brl"><input type="checkbox" class="brchk" data-p="${pi}" ${br.on ? "checked" : ""}> 先頭の記号を【】に</label>
+    <label class="sepl">記号 <input class="brtrig" data-p="${pi}" value="${esc(br.trig)}" placeholder="-" title="この記号の前の1文字を【】で囲みます（複数入れるとどれでも反応）"><span class="sepn">例：${ex}</span></label></div>`;
+  const sp = spOf(p.layout);
+  const spEx = (() => {
+    if (!sp.trig) return "記号を入れると分割します";
+    for (const vals of info.v) for (const v of vals) { const parts = splitKeep(bracketize(v, br), sp.trig); if (parts.length > 1) return `${esc(v)} → ${parts.map(esc).join(" ｜ ")}`; }
+    return "該当する選択肢なし";
+  })();
+  const spBox = `<div class="zgroup brbox"><label class="brl"><input type="checkbox" class="spchk" data-p="${pi}" ${sp.on ? "checked" : ""}> 選択肢を分割</label>
+    <label class="sepl">記号 <input class="sptrig" data-p="${pi}" value="${esc(sp.trig)}" placeholder="例 /" title="この記号の後ろでブロックを分けます（記号は前のブロックに残ります。複数入れるとどれでも反応）"><span class="sepn">例：${spEx}</span></label></div>`;
+  return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}${brBox}${spBox}<span class="hint">ブロックをドラッグして入れ替え／区切りは空欄でつなげる・初期値はスペース</span></div>`;
 }
 function rowsHtml(p, pi) {
   if (!p.rows.length) return "";
@@ -313,10 +400,21 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const el = e.target;
+  if (el.classList && ["brchk", "brtrig", "spchk", "sptrig"].some(c => el.classList.contains(c))) {
+    const pi = +el.dataset.p, p = state.products[pi];
+    if (!p.layout) return;
+    const L = cloneLayout(p.layout);
+    if (el.classList.contains("brchk")) L.br.on = el.checked;
+    else if (el.classList.contains("brtrig")) L.br.trig = el.value;
+    else if (el.classList.contains("spchk")) L.sp.on = el.checked;
+    else L.sp.trig = el.value;
+    relayout(pi, L);
+    return;
+  }
   if (el.classList && el.classList.contains("sep")) {
     const pi = +el.dataset.p, p = state.products[pi];
     if (!p.layout) return;
-    const L = { l1: p.layout.l1.slice(), l2: p.layout.l2.slice(), sep: { l1: sepOf(p.layout, "l1"), l2: sepOf(p.layout, "l2") } };
+    const L = cloneLayout(p.layout);
     L.sep[el.dataset.line] = el.value;
     relayout(pi, L);
     return;
@@ -331,6 +429,21 @@ document.addEventListener("click", e => {
   const b = e.target.closest("button[data-act]");
   if (!b) return;
   const pi = +b.dataset.p, p = state.products[pi];
+  if (b.dataset.act === "bulk") {
+    const line = b.dataset.line, mode = b.dataset.mode;
+    const inp = document.querySelector(`.bulktxt[data-p="${pi}"][data-line="${line}"]`);
+    const txt = inp ? inp.value : "";
+    if (!txt) { alert("追加・削除する文字を入れてください。"); inp && inp.focus(); return; }
+    let changed = 0;
+    p.rows.forEach(r => {
+      const before = r[line] || "";
+      if (mode !== "del" && before.trim() === "") return;  // 空の欄には追加しない
+      const after = mode === "pre" ? txt + before : mode === "post" ? before + txt : before.split(txt).join("");
+      if (after !== before) { r[line] = after; r.m = true; changed++; }
+    });
+    if (mode === "del" && !changed) { alert(`「${txt}」を含む行はありませんでした。`); return; }
+    renderRows(pi);
+  }
   if (b.dataset.act === "delrow") {
     const r = p.rows[+b.dataset.r];
     const name = [r.l1, r.l2].filter(Boolean).join(" ") || "（空の行）";
@@ -350,7 +463,8 @@ document.addEventListener("click", e => {
 // Enter で次の入力欄へ（品番→最初の枚数、枚数→次の枚数）
 document.addEventListener("keydown", e => {
   if (e.key !== "Enter" || e.isComposing) return;
-  if (e.target.classList && e.target.classList.contains("sep")) { e.preventDefault(); e.target.blur(); return; }
+  if (e.target.classList && ["sep", "brtrig", "sptrig"].some(c => e.target.classList.contains(c))) { e.preventDefault(); e.target.blur(); return; }
+  if (e.target.classList && e.target.classList.contains("bulktxt")) { e.preventDefault(); return; }
   const el = e.target, f = el.dataset && el.dataset.f;
   if (!f) return;
   e.preventDefault();
@@ -432,11 +546,11 @@ document.addEventListener("drop", e => {
   e.preventDefault();
   const pi = _drag.p, t = _drag.t, p = state.products[pi];
   const { i } = dropIndex(z, e.clientX);
-  const L = { l1: p.layout.l1.filter(x => x !== t), l2: p.layout.l2.filter(x => x !== t),
-              sep: { l1: sepOf(p.layout, "l1"), l2: sepOf(p.layout, "l2") } };
+  const L = cloneLayout(p.layout);
+  L.l1 = L.l1.filter(x => x !== t); L.l2 = L.l2.filter(x => x !== t);
   L[z.dataset.line].splice(i, 0, t);
   _drag = null;
-  if (JSON.stringify(L) === JSON.stringify(p.layout)) { renderRows(pi); return; }
+  if (JSON.stringify([L.l1, L.l2]) === JSON.stringify([p.layout.l1, p.layout.l2])) { renderRows(pi); return; }
   relayout(pi, L);
 });
 
