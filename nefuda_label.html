@@ -3,6 +3,7 @@
 <style>
   @page { size: A4 portrait; margin: 0; }
   * { box-sizing: border-box; }
+  :root { --colw: 330px; }
   html, body { margin: 0; padding: 0; font-family: "Yu Gothic UI", "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; color: #222; }
   body { padding: 4px 2px 40px; }
 
@@ -38,11 +39,11 @@
   table.rows { margin: 8px 0 0 32px; border-collapse: collapse; }
   table.rows th { font-size: 12px; color: #777; font-weight: normal; text-align: left; padding: 0 6px 2px; }
   table.rows td { padding: 2px 6px 2px 0; }
-  .rows .l1 { width: 190px; }
-  .rows .l2 { width: 260px; }
+  /* 1段目・2段目の列幅（上のブロック欄と同じ幅・同じ位置にそろえる） */
+  .rows .l1, .rows .l2 { width: var(--colw); }
   .rows .qty { width: 70px; text-align: right; }
   .addrow { margin: 4px 0 0 32px; }
-  .blocks { margin: 8px 0 0 32px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .blocks { margin: 8px 0 0 32px; display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; }
   .zone { min-width: 220px; min-height: 34px; padding: 4px 6px; border: 1.5px dashed #c8c8c8; border-radius: 8px;
           background: #fff; display: flex; gap: 6px; align-items: center; }
   .zone.over { border-color: #4a90e2; background: #f2f7fd; }
@@ -55,6 +56,9 @@
   .drop-mark { width: 3px; align-self: stretch; background: #4a90e2; border-radius: 2px; }
   .hint { font-size: 12px; color: #999; }
   .zgroup { display: flex; flex-direction: column; gap: 3px; }
+  .blocks > .zgroup:nth-child(1), .blocks > .zgroup:nth-child(2) { width: var(--colw); }
+  .blocks > .zgroup:nth-child(1) .zone, .blocks > .zgroup:nth-child(2) .zone { min-width: 0; width: 100%; }
+  .opts { display: flex; flex-direction: column; gap: 6px; margin-left: 16px; }
   .sepl { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
   .sepn { color: #999; }
   .part { padding: 0 5px; border: 1px solid; border-radius: 4px; }
@@ -352,7 +356,7 @@ function blocksHtml(p, pi) {
   })();
   const spBox = `<div class="zgroup brbox"><label class="brl"><input type="checkbox" class="spchk" data-p="${pi}" ${sp.on ? "checked" : ""}> 選択肢を分割</label>
     <label class="sepl">記号 <input class="sptrig" data-p="${pi}" value="${esc(sp.trig)}" placeholder="例 /" title="この記号の前でブロックを分けます（記号は後ろのブロックの先頭に付きます。複数入れるとどれでも反応）"><span class="sepn">例：${spEx}</span></label></div>`;
-  return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}${brBox}${spBox}<span class="hint">ブロックをドラッグして入れ替え／区切りは空欄でつなげる・初期値はスペース</span></div>`;
+  return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}<div class="opts">${brBox}${spBox}<span class="hint">ブロックをドラッグして入れ替え／区切りは空欄でつなげる・初期値はスペース</span></div></div>`;
 }
 function rowsHtml(p, pi) {
   if (!p.rows.length) return "";
