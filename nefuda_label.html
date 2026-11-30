@@ -57,6 +57,7 @@
   .zgroup { display: flex; flex-direction: column; gap: 3px; }
   .sepl { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
   .sepn { color: #999; }
+  .part { padding: 0 5px; border: 1px solid; border-radius: 4px; }
   .bulk { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
   .bulktxt { width: 90px; font-size: 13px; padding: 2px 6px; }
   .bulk button.small { padding: 2px 7px; }
@@ -167,14 +168,17 @@ function bracketize(v, br) {
   return m ? `【${m[1]}】${m[2]}` : v;
 }
 function sepOf(L, line) { return (L && L.sep && typeof L.sep[line] === "string") ? L.sep[line] : " "; }
-// 選択肢の分割（記号は前のブロックの末尾に残す）
+// 選択肢の分割（記号は後ろのブロックの先頭に付ける）
 function spOf(L) { const p = (L && L.sp) || {}; return { on: !!p.on, trig: typeof p.trig === "string" ? p.trig : "" }; }
 function splitKeep(v, trig) {
   v = String(v ?? "");
   if (!trig) return [v];
   const set = new Set(Array.from(trig)), out = [];
   let cur = "";
-  for (const ch of v) { cur += ch; if (set.has(ch)) { out.push(cur); cur = ""; } }
+  for (const ch of v) {
+    if (set.has(ch) && cur !== "") { out.push(cur); cur = ""; }
+    cur += ch;
+  }
   if (cur !== "" || !out.length) out.push(cur);
   return out;
 }
@@ -219,6 +223,22 @@ function layoutFor(code, info) {
   const L = loadLayouts()[code];
   if (!L || !Array.isArray(L.l1) || !Array.isArray(L.l2)) return defaultLayout(info);
   return normalizeLayout(L, info);
+}
+// ブロックごとの色（品番はオレンジ固定）
+const CHIP_COLORS = [
+  ["#e8f1fd", "#8bb4ea", "#1f4f8a"], ["#e7f6ec", "#86c79a", "#1f6b38"], ["#f6ebfb", "#c69be0", "#6a2f8a"],
+  ["#fdeaea", "#eaa0a0", "#8a2323"], ["#e6f6f6", "#7fc6c6", "#1d6666"], ["#fff6d9", "#e3c25c", "#7a5a00"],
+];
+function tokenColorIndex(t, info) {
+  const m = t.match(/^a(\d+)(?:p(\d+))?$/);
+  if (!m) return -1;
+  let idx = 0;  // 項目の順・分割の順で通し番号
+  for (let i = 0; i < +m[1]; i++) idx += 4;
+  return (idx + (m[2] === undefined ? 0 : +m[2])) % CHIP_COLORS.length;
+}
+function chipStyle(t, info) {
+  const c = CHIP_COLORS[tokenColorIndex(t, info)];
+  return c ? `background:${c[0]};border-color:${c[1]};color:${c[2]}` : "";
 }
 function tokenLabel(t, info) {
   if (t === "code") return "品番";
@@ -311,7 +331,7 @@ function blocksHtml(p, pi) {
   const info = p.expandedFor ? lookup(p.expandedFor) : null;
   if (!info || !p.layout || !validLayout(p.layout, info)) return "";
   const zone = (line, label) => `<div class="zgroup"><div class="zone" data-p="${pi}" data-line="${line}"><span class="zl">${label}</span>` +
-    p.layout[line].map(t => `<span class="chip ${t === "code" ? "c-code" : "c-axis"}" draggable="true" data-p="${pi}" data-t="${t}">${esc(tokenLabel(t, info))}</span>`).join("") +
+    p.layout[line].map(t => `<span class="chip ${t === "code" ? "c-code" : "c-axis"}" style="${t === "code" ? "" : chipStyle(t, info)}" draggable="true" data-p="${pi}" data-t="${t}">${esc(tokenLabel(t, info))}</span>`).join("") +
     `</div><label class="sepl">区切り <input class="sep" data-p="${pi}" data-line="${line}" value="${esc(sepOf(p.layout, line))}" placeholder="なし" title="ブロックの間に入れる文字（空欄＝そのままつなげる）"><span class="sepn" data-p="${pi}" data-line="${line}">${sepNote(sepOf(p.layout, line))}</span></label>` +
     `<div class="bulk">一括 <input class="bulktxt" data-p="${pi}" data-line="${line}" placeholder="文字" title="${label}の全部の行に、この文字をまとめて追加・削除します">` +
     `<button class="small" data-act="bulk" data-mode="pre" data-p="${pi}" data-line="${line}">前に追加</button>` +
@@ -324,11 +344,14 @@ function blocksHtml(p, pi) {
   const sp = spOf(p.layout);
   const spEx = (() => {
     if (!sp.trig) return "記号を入れると分割します";
-    for (const vals of info.v) for (const v of vals) { const parts = splitKeep(bracketize(v, br), sp.trig); if (parts.length > 1) return `${esc(v)} → ${parts.map(esc).join(" ｜ ")}`; }
+    for (const vals of info.v) for (let i = 0; i < vals.length; i++) {
+      const v = vals[i], parts = splitKeep(bracketize(v, br), sp.trig);
+      if (parts.length > 1) return `${esc(v)} → ` + parts.map((x, k) => `<span class="part" style="${chipStyle(`a${i}p${k}`, info)}">${esc(x)}</span>`).join(" ");
+    }
     return "該当する選択肢なし";
   })();
   const spBox = `<div class="zgroup brbox"><label class="brl"><input type="checkbox" class="spchk" data-p="${pi}" ${sp.on ? "checked" : ""}> 選択肢を分割</label>
-    <label class="sepl">記号 <input class="sptrig" data-p="${pi}" value="${esc(sp.trig)}" placeholder="例 /" title="この記号の後ろでブロックを分けます（記号は前のブロックに残ります。複数入れるとどれでも反応）"><span class="sepn">例：${spEx}</span></label></div>`;
+    <label class="sepl">記号 <input class="sptrig" data-p="${pi}" value="${esc(sp.trig)}" placeholder="例 /" title="この記号の前でブロックを分けます（記号は後ろのブロックの先頭に付きます。複数入れるとどれでも反応）"><span class="sepn">例：${spEx}</span></label></div>`;
   return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}${brBox}${spBox}<span class="hint">ブロックをドラッグして入れ替え／区切りは空欄でつなげる・初期値はスペース</span></div>`;
 }
 function rowsHtml(p, pi) {
