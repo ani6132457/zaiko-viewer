@@ -28,7 +28,9 @@
   .card { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; background: #fafafa; }
   .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .head .no { font-weight: bold; color: #888; width: 22px; }
-  .head select { width: 190px; }
+  .head input.cat { width: 64px; text-transform: uppercase; font-weight: bold; text-align: center; }
+  .head .catnm { font-size: 12px; color: #666; min-width: 110px; }
+  .head .catnm.ng { color: #b3261e; }
   .head .price { width: 110px; text-align: right; }
   .head .code { width: 130px; font-weight: bold; }
   .badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; }
@@ -63,7 +65,9 @@
   .sepn { color: #999; }
   .part { padding: 0 5px; border: 1px solid; border-radius: 4px; }
   .bulk { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
-  .bulktxt { width: 90px; font-size: 13px; padding: 2px 6px; }
+  .bulktxt, .bulkto { width: 90px; font-size: 13px; padding: 2px 6px; }
+  .bulkmode { font-size: 13px; padding: 2px 4px; }
+  .bulkarrow { color: #999; }
   .bulk button.small { padding: 2px 7px; }
   .brbox { padding: 4px 8px; border: 1px solid #e2e2e2; border-radius: 8px; background: #fff; }
   .brl { font-size: 13px; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -122,9 +126,11 @@
     <span class="summary" id="summary"></span>
     <button id="btnPrint">🖨️ 印刷</button>
     <button id="btnTab">↗️ 別タブで開いて印刷</button>
+    <button id="btnShelf" title="枚数が入った行ごとに1枚、A4横に4枚（2×2）で印刷します。バーコードなし">🗂️ 棚紙を印刷</button>
     <button id="btnClear">🗑️ 全部クリア</button>
   </div>
   <div class="printbar" id="printbar"></div>
+  <datalist id="catlist"></datalist>
   <div class="products" id="products"></div>
   <div id="warns"></div>
 </div>
@@ -327,9 +333,29 @@ function badgeFor(p) {
 // ---------------- 描画 ----------------
 const $ = id => document.getElementById(id);
 function esc(t) { return String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
-function catOptions(sel) {
-  return `<option value="">カテゴリを選択</option>` + CATEGORIES.map(([c, n]) =>
-    `<option value="${c}" ${c === sel ? "selected" : ""}>${c}（${esc(n)}）</option>`).join("");
+// カテゴリは英数字2文字（バーコードに入るため）。一覧に無いものも入力でき、このPCに覚えておく
+const CUSTOM_CAT_KEY = "nefuda_custom_cats_v1";
+function loadCustomCats() { try { const a = JSON.parse(localStorage.getItem(CUSTOM_CAT_KEY) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function allCats() {
+  const base = CATEGORIES.map(([c]) => c);
+  return CATEGORIES.concat(loadCustomCats().filter(c => !base.includes(c)).map(c => [c, "自由入力"]));
+}
+function rememberCat(c) {
+  if (!/^[A-Z0-9]{2}$/.test(c) || allCats().some(x => x[0] === c)) return;
+  try { const a = loadCustomCats(); a.push(c); localStorage.setItem(CUSTOM_CAT_KEY, JSON.stringify(a)); } catch (e) {}
+  renderCatList();
+}
+function renderCatList() {
+  $("catlist").innerHTML = allCats().map(([c, n]) => `<option value="${c}" label="${c}（${esc(n)}）">${c}（${esc(n)}）</option>`).join("");
+}
+function normCat(v) {
+  return String(v || "").replace(/[Ａ-Ｚａ-ｚ０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 2);
+}
+function catNote(c) {
+  if (!c) return { t: "", ng: false };
+  if (c.length < 2) return { t: "英数字2文字で入力", ng: true };
+  const f = allCats().find(x => x[0] === c);
+  return { t: f ? f[1] : "新しいカテゴリ", ng: false };
 }
 function blocksHtml(p, pi) {
   const info = p.expandedFor ? lookup(p.expandedFor) : null;
@@ -337,10 +363,7 @@ function blocksHtml(p, pi) {
   const zone = (line, label) => `<div class="zgroup"><div class="zone" data-p="${pi}" data-line="${line}"><span class="zl">${label}</span>` +
     p.layout[line].map(t => `<span class="chip ${t === "code" ? "c-code" : "c-axis"}" style="${t === "code" ? "" : chipStyle(t, info)}" draggable="true" data-p="${pi}" data-t="${t}">${esc(tokenLabel(t, info))}</span>`).join("") +
     `</div><label class="sepl">区切り <input class="sep" data-p="${pi}" data-line="${line}" value="${esc(sepOf(p.layout, line))}" placeholder="なし" title="ブロックの間に入れる文字（空欄＝そのままつなげる）"><span class="sepn" data-p="${pi}" data-line="${line}">${sepNote(sepOf(p.layout, line))}</span></label>` +
-    `<div class="bulk">一括 <input class="bulktxt" data-p="${pi}" data-line="${line}" placeholder="文字" title="${label}の全部の行に、この文字をまとめて追加・削除します">` +
-    `<button class="small" data-act="bulk" data-mode="pre" data-p="${pi}" data-line="${line}">前に追加</button>` +
-    `<button class="small" data-act="bulk" data-mode="post" data-p="${pi}" data-line="${line}">後ろに追加</button>` +
-    `<button class="small" data-act="bulk" data-mode="del" data-p="${pi}" data-line="${line}">削除</button></div></div>`;
+    bulkHtml(pi, line, label) + `</div>`;
   const br = brOf(p.layout);
   const ex = (() => { for (const vals of info.v) for (const v of vals) { const b = bracketize(v, { on: true, trig: br.trig }); if (b !== v) return `${esc(v)} → ${esc(b)}`; } return "該当する選択肢なし"; })();
   const brBox = `<div class="zgroup brbox"><label class="brl"><input type="checkbox" class="brchk" data-p="${pi}" ${br.on ? "checked" : ""}> 先頭の記号を【】に</label>
@@ -358,6 +381,41 @@ function blocksHtml(p, pi) {
     <label class="sepl">記号 <input class="sptrig" data-p="${pi}" value="${esc(sp.trig)}" placeholder="例 /" title="この記号の前でブロックを分けます（記号は後ろのブロックの先頭に付きます。複数入れるとどれでも反応）"><span class="sepn">例：${spEx}</span></label></div>`;
   return `<div class="blocks">${zone("l1", "1段目")}${zone("l2", "2段目")}<div class="opts">${brBox}${spBox}<span class="hint">ブロックをドラッグして入れ替え／区切りは空欄でつなげる・初期値はスペース</span></div></div>`;
 }
+// 一括：プルダウンで操作を選んで「決定」。選んだ操作と文字は描き直しても残す
+const BULK_MODES = [["pre", "前に追加"], ["post", "後ろに追加"], ["del", "削除"], ["rep", "置換"]];
+const bulkUi = {};
+function bulkKey(pi, line) { return pi + "|" + line; }
+function bulkHtml(pi, line, label) {
+  const u = bulkUi[bulkKey(pi, line)] || { mode: "pre", txt: "", to: "" };
+  const a = `data-p="${pi}" data-line="${line}"`;
+  return `<div class="bulk">一括 <select class="bulkmode" ${a} title="${label}の全部の行にまとめて行う操作">` +
+    BULK_MODES.map(([v, n]) => `<option value="${v}" ${v === u.mode ? "selected" : ""}>${n}</option>`).join("") + `</select>` +
+    `<input class="bulktxt" ${a} value="${esc(u.txt)}" placeholder="${u.mode === "rep" ? "置換前" : "文字"}">` +
+    `<span class="bulkarrow" ${a} style="${u.mode === "rep" ? "" : "display:none"}">→</span>` +
+    `<input class="bulkto" ${a} value="${esc(u.to)}" placeholder="置換後（空欄＝消す）" style="${u.mode === "rep" ? "" : "display:none"}">` +
+    `<button class="small" data-act="bulk" ${a}>決定</button></div>`;
+}
+function readBulk(pi, line) {
+  const q = c => document.querySelector(`.${c}[data-p="${pi}"][data-line="${line}"]`);
+  const u = { mode: q("bulkmode")?.value || "pre", txt: q("bulktxt")?.value || "", to: q("bulkto")?.value || "" };
+  bulkUi[bulkKey(pi, line)] = u;
+  return u;
+}
+function runBulk(pi, line) {
+  const p = state.products[pi], u = readBulk(pi, line);
+  const inp = document.querySelector(`.bulktxt[data-p="${pi}"][data-line="${line}"]`);
+  if (!u.txt) { alert(u.mode === "rep" ? "置換前の文字を入れてください。" : "追加・削除する文字を入れてください。"); inp && inp.focus(); return; }
+  let changed = 0;
+  p.rows.forEach(r => {
+    const before = r[line] || "";
+    if ((u.mode === "pre" || u.mode === "post") && before.trim() === "") return;  // 空の欄には追加しない
+    const after = u.mode === "pre" ? u.txt + before : u.mode === "post" ? before + u.txt
+      : u.mode === "del" ? before.split(u.txt).join("") : before.split(u.txt).join(u.to);
+    if (after !== before) { r[line] = after; r.m = true; changed++; }
+  });
+  if ((u.mode === "del" || u.mode === "rep") && !changed) { alert(`「${u.txt}」を含む行はありませんでした。`); return; }
+  renderRows(pi); save(); schedulePreview();
+}
 function rowsHtml(p, pi) {
   if (!p.rows.length) return "";
   return blocksHtml(p, pi) + `<table class="rows"><tr><th>1段目</th><th>2段目</th><th>枚数</th><th class="gap"></th><th></th></tr>` +
@@ -374,7 +432,8 @@ function cardHtml(p, pi) {
     <div class="head">
       <label class="pchk" title="チェックした商品だけ印刷します"><input type="checkbox" data-p="${pi}" data-f="print" ${isPrint(p) ? "checked" : ""}> 印刷</label>
       <span class="no">${pi + 1}</span>
-      <select data-p="${pi}" data-f="cat">${catOptions(p.cat)}</select>
+      <input class="cat" data-p="${pi}" data-f="cat" list="catlist" maxlength="2" placeholder="カテゴリ" title="英数字2文字。候補から選ぶか、そのまま入力（一覧に無いものも使えます）" value="${esc(p.cat)}">
+      <span class="catnm ${catNote(p.cat).ng ? "ng" : ""}" data-p="${pi}">${esc(catNote(p.cat).t)}</span>
       <input class="price" data-p="${pi}" data-f="price" inputmode="numeric" placeholder="金額（円）" value="${esc(p.price)}">
       <input class="code" data-p="${pi}" data-f="code" placeholder="品番" value="${esc(p.code)}">
       <span class="bdg" data-p="${pi}">${badgeFor(p)}</span>
@@ -406,9 +465,18 @@ document.addEventListener("input", e => {
     return;
   }
   const el = e.target, f = el.dataset.f;
-  if (!f || f === "print" || f === "cat") return;
+  if (!f || f === "print") return;
   const p = state.products[+el.dataset.p];
   if (!p) return;
+  if (f === "cat") {
+    const v = normCat(el.value);
+    if (el.value !== v) el.value = v;
+    p.cat = v;
+    const nm = document.querySelector(`.catnm[data-p="${el.dataset.p}"]`), note = catNote(v);
+    if (nm) { nm.textContent = note.t; nm.classList.toggle("ng", note.ng); }
+    save(); renderPrintBar(); schedulePreview();
+    return;
+  }
   if (el.dataset.r !== undefined) {
     let v = el.value;
     if (f === "qty") { v = v.replace(/[^0-9０-９]/g, "").replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)); el.value = v; }
@@ -438,6 +506,15 @@ document.addEventListener("change", e => {
     relayout(pi, L);
     return;
   }
+  if (el.classList && el.classList.contains("bulkmode")) {
+    const pi = el.dataset.p, line = el.dataset.line, rep = el.value === "rep";
+    document.querySelectorAll(`.bulkto[data-p="${pi}"][data-line="${line}"], .bulkarrow[data-p="${pi}"][data-line="${line}"]`).forEach(x => x.style.display = rep ? "" : "none");
+    const t = document.querySelector(`.bulktxt[data-p="${pi}"][data-line="${line}"]`);
+    if (t) { t.placeholder = rep ? "置換前" : "文字"; t.focus(); }
+    readBulk(+pi, line);
+    return;
+  }
+  if (el.classList && (el.classList.contains("bulktxt") || el.classList.contains("bulkto"))) { readBulk(+el.dataset.p, el.dataset.line); return; }
   if (el.classList && el.classList.contains("sep")) {
     const pi = +el.dataset.p, p = state.products[pi];
     if (!p.layout) return;
@@ -449,28 +526,14 @@ document.addEventListener("change", e => {
   if (el.dataset.f === "print") {
     state.products[+el.dataset.p].print = el.checked; syncChecks(); save(); renderPrintBar(); schedulePreview(); return;
   }
-  if (el.dataset.f === "cat") { state.products[+el.dataset.p].cat = el.value; save(); renderPrintBar(); schedulePreview(); }
+  if (el.dataset.f === "cat") { rememberCat(state.products[+el.dataset.p].cat); }
   if (el.id === "pdate") schedulePreview();
 });
 document.addEventListener("click", e => {
   const b = e.target.closest("button[data-act]");
   if (!b) return;
   const pi = +b.dataset.p, p = state.products[pi];
-  if (b.dataset.act === "bulk") {
-    const line = b.dataset.line, mode = b.dataset.mode;
-    const inp = document.querySelector(`.bulktxt[data-p="${pi}"][data-line="${line}"]`);
-    const txt = inp ? inp.value : "";
-    if (!txt) { alert("追加・削除する文字を入れてください。"); inp && inp.focus(); return; }
-    let changed = 0;
-    p.rows.forEach(r => {
-      const before = r[line] || "";
-      if (mode !== "del" && before.trim() === "") return;  // 空の欄には追加しない
-      const after = mode === "pre" ? txt + before : mode === "post" ? before + txt : before.split(txt).join("");
-      if (after !== before) { r[line] = after; r.m = true; changed++; }
-    });
-    if (mode === "del" && !changed) { alert(`「${txt}」を含む行はありませんでした。`); return; }
-    renderRows(pi);
-  }
+  if (b.dataset.act === "bulk") { runBulk(pi, b.dataset.line); return; }
   if (b.dataset.act === "delrow") {
     const r = p.rows[+b.dataset.r];
     const name = [r.l1, r.l2].filter(Boolean).join(" ") || "（空の行）";
@@ -487,11 +550,24 @@ document.addEventListener("click", e => {
   }
   save(); schedulePreview();
 });
+// 枚数の欄では Tab で次の枚数、Shift+Tab で前の枚数へ（1段目・2段目・削除ボタンは飛ばす）
+document.addEventListener("keydown", e => {
+  if (e.key !== "Tab" || e.isComposing || e.ctrlKey || e.altKey) return;
+  const el = e.target;
+  if (!(el.classList && el.classList.contains("qty"))) return;
+  e.preventDefault();
+  const all = Array.from(document.querySelectorAll("input.qty"));
+  const i = all.indexOf(el), j = e.shiftKey ? i - 1 : i + 1;
+  if (j >= 0 && j < all.length) { all[j].focus(); all[j].select(); }
+  else if (!e.shiftKey) $("btnAdd").click();   // 最後の枚数なら次の商品を追加
+});
 // Enter で次の入力欄へ（品番→最初の枚数、枚数→次の枚数）
 document.addEventListener("keydown", e => {
   if (e.key !== "Enter" || e.isComposing) return;
   if (e.target.classList && ["sep", "brtrig", "sptrig"].some(c => e.target.classList.contains(c))) { e.preventDefault(); e.target.blur(); return; }
-  if (e.target.classList && e.target.classList.contains("bulktxt")) { e.preventDefault(); return; }
+  if (e.target.classList && (e.target.classList.contains("bulktxt") || e.target.classList.contains("bulkto"))) {
+    e.preventDefault(); runBulk(+e.target.dataset.p, e.target.dataset.line); return;   // Enterで決定
+  }
   const el = e.target, f = el.dataset && el.dataset.f;
   if (!f) return;
   e.preventDefault();
@@ -583,7 +659,7 @@ document.addEventListener("drop", e => {
 
 
 // ---------------- 印刷対象（カテゴリで一括オン・オフ） ----------------
-function catName(c) { const f = CATEGORIES.find(x => x[0] === c); return f ? f[1] : c; }
+function catName(c) { const f = allCats().find(x => x[0] === c); return f ? f[1] : c; }
 function renderPrintBar() {
   const cats = [];
   state.products.forEach(p => { const c = p.cat || ""; if (!cats.includes(c)) cats.push(c); });
@@ -616,10 +692,63 @@ document.addEventListener("click", e => {
   syncChecks(); save(); renderPrintBar(); schedulePreview();
 });
 
+// ---------------- 棚紙（A4横・2×2、枚数が入った行ごとに1枚、シールと同じ順番） ----------------
+function shelfItems() {
+  const out = [];
+  state.products.forEach(p => {
+    if (!isPrint(p)) return;
+    p.rows.forEach(r => { if ((parseInt(r.qty, 10) || 0) > 0) out.push({ l1: r.l1, l2: r.l2 }); });
+  });
+  return out;
+}
+function printShelf() {
+  const items = shelfItems();
+  if (!items.length) { alert("枚数が入った行がありません。"); return; }
+  let pages = "";
+  for (let i = 0; i < items.length; i += 4) {
+    pages += `<div class="sp">` + [0, 1, 2, 3].map(k => {
+      const it = items[i + k];
+      return it ? `<div class="cell"><div class="s1">${esc(it.l1)}</div><div class="s2">${esc(it.l2)}</div></div>` : `<div class="cell"></div>`;
+    }).join("") + `</div>`;
+  }
+  const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>棚紙</title><style>
+    @page { size: A4 landscape; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; font-family: "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; color: #000; }
+    .sp { width: 297mm; height: 210mm; display: grid; grid-template-columns: 148.5mm 148.5mm; grid-template-rows: 105mm 105mm;
+          overflow: hidden; break-after: page; page-break-after: always; }
+    .sp:last-child { break-after: auto; page-break-after: auto; }
+    .cell { padding: 8mm 9mm; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6mm;
+            border: 0.3mm dashed #bbb; overflow: hidden; }   /* 点線＝切り取り線 */
+    .s1, .s2 { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.15; font-weight: 700; }
+    .s1 { font-size: 40pt; }
+    .s2 { font-size: 44pt; }
+  </style></head><body>${pages}<script>
+    // はみ出す文字は1行に収まるまで縮める
+    document.querySelectorAll(".s1, .s2").forEach(el => {
+      let pt = parseFloat(getComputedStyle(el).fontSize) * 0.75;
+      while (el.scrollWidth > el.clientWidth + 0.5 && pt > 10) { pt -= 1; el.style.fontSize = pt + "pt"; }
+    });
+  <\/script></body></html>`;
+  let pf = document.getElementById("shelfFrame");
+  if (pf) pf.remove();
+  pf = document.createElement("iframe");
+  pf.id = "shelfFrame";
+  pf.setAttribute("aria-hidden", "true");
+  pf.style.cssText = "position:fixed;right:0;bottom:0;width:297mm;height:210mm;border:0;visibility:hidden;pointer-events:none;";
+  pf.onload = () => {
+    try { pf.contentWindow.focus(); pf.contentWindow.print(); }
+    catch (e) { alert("印刷を開始できませんでした：" + e.message); }
+  };
+  pf.srcdoc = html;
+  document.body.appendChild(pf);
+}
+$("btnShelf").onclick = printShelf;
+
 // ---------------- ラベル生成・プレビュー ----------------
 function barcodeValue(p, d) {
   const price = String(p.price || "").trim();
-  if (!p.cat || !/^\d{1,5}$/.test(price) || !d) return "";
+  if (!/^[A-Z0-9]{2}$/.test(p.cat || "") || !/^\d{1,5}$/.test(price) || !d) return "";
   const [y, m, dd] = d.split("-");
   return "O" + p.cat + y.slice(2) + price.padStart(5, "0") + m + dd;
 }
@@ -633,7 +762,7 @@ function buildLabels() {
     const total = p.rows.reduce((s, r) => s + (parseInt(r.qty, 10) || 0), 0);
     if (!total) return;
     const code = barcodeValue(p, d);
-    if (!code) { warns.push(`${pi + 1}番目（${esc(p.code) || "品番なし"}）：${!p.cat ? "カテゴリ" : "金額"}を入れてください`); return; }
+    if (!code) { warns.push(`${pi + 1}番目（${esc(p.code) || "品番なし"}）：${!/^[A-Z0-9]{2}$/.test(p.cat || "") ? "カテゴリ（英数字2文字）" : "金額"}を入れてください`); return; }
     p.rows.forEach(r => {
       const n = parseInt(r.qty, 10) || 0;
       if (!n) return;
@@ -681,7 +810,9 @@ function renderPreview() {
   $("warns").innerHTML = warns.map(w => `<div class="warn">⚠️ ${w}</div>`).join("");
   const pages = Math.ceil(labels.length / PER_PAGE);
   const skipped = state.products.filter(p => !isPrint(p) && p.rows.some(r => parseInt(r.qty, 10) > 0)).length;
-  $("summary").textContent = (count ? `ラベル ${count}枚 ／ 用紙 ${pages}枚` : "") + (skipped ? `（印刷しない商品 ${skipped}件）` : "");
+  const shelfN = shelfItems().length;
+  $("summary").textContent = (count ? `ラベル ${count}枚 ／ 用紙 ${pages}枚` : "") + (shelfN ? `　棚紙 ${shelfN}枚（A4 ${Math.ceil(shelfN / 4)}枚）` : "") +
+    (skipped ? `（印刷しない商品 ${skipped}件）` : "");
   const root = $("pages");
   root.innerHTML = "";
   const cache = {};
@@ -715,6 +846,7 @@ function schedulePreview() { clearTimeout(_pt); _pt = setTimeout(renderPreview, 
 
 // ---------------- 起動 ----------------
 $("pdate").value = TODAY;
+renderCatList();
 $("status").textContent = STATUS;
 load();
 if (!state.products.length) state.products.push(newProduct(""));
