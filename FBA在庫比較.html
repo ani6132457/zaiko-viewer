@@ -1147,13 +1147,21 @@
     const label = groupKey === "__none__" ? "未グループ" : groupKey;
     const rows = S.data.all
       .filter(r => qtyOf(r) && (groupKey === "__none__" ? !S.group[r.asku] : S.group[r.asku] === groupKey))
-      .sort((a, b) => a.asku.localeCompare(b.asku));
+      .sort((a, b) => (a.base || a.asku).localeCompare(b.base || b.asku) || a.asku.localeCompare(b.asku));   // 品番ごとにまとめる
     if (!rows.length) { alert(`「${label}」に納品数が入力された行がありません。`); return; }
+    // 品番（商品基本コード）が変わるたびに白⇔グレーを切り替える（モノクロ印刷で区切りが分かるように）
+    let band = false, prevBase = null;
+    const bandOf = rows.map(r => {
+      const b = r.base || r.asku;
+      if (prevBase !== null && b !== prevBase) band = !band;
+      prevBase = b;
+      return band;
+    });
     const d = new Date();
     const dateStr = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     const total = rows.reduce((s, r) => s + qtyOf(r), 0);
-    const body = rows.map(r =>
-      `<tr><td class="sku">${esc(r.asku)}</td><td class="name">${esc(r.aname || r.name)}</td><td class="mono">${esc(r.asin)}</td>` +
+    const body = rows.map((r, i) =>
+      `<tr${bandOf[i] ? ' class="band"' : ''}><td class="sku">${esc(r.asku)}</td><td class="name">${esc(r.aname || r.name)}</td><td class="mono">${esc(r.asin)}</td>` +
       `<td class="mono">${esc(r.fnsku)}</td><td class="qty">${fmt(qtyOf(r))}</td><td>${esc(r.a1)}</td><td>${esc(r.a2)}</td></tr>`).join("");
     const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>ピッキングリスト_${esc(label)}</title><style>
       @page { size: A4 portrait; margin: 10mm 8mm 12mm; }
@@ -1171,6 +1179,7 @@
       td.name { word-break: normal; overflow-wrap: anywhere; line-height: 1.3; font-size: 8.5pt; }
       td.mono, td.sku { font-family: Consolas, 'Courier New', monospace; font-size: 8pt; }
       td.qty, th.qty { text-align: right; font-weight: 700; font-size: 10.5pt; }
+      tr.band td { background: #dcdcdc; }   /* 品番の切り替わりごとのグレー帯 */
     </style></head><body>
       <div class="head"><h3>ピッキングリスト（${esc(label)}）</h3>
         <span class="meta">印刷日時：${dateStr}　SKU数：${fmt(rows.length)}　合計点数：${fmt(total)}</span></div>
