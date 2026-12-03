@@ -693,11 +693,27 @@ document.addEventListener("click", e => {
 });
 
 // ---------------- 棚紙（A4横・2×2、枚数が入った行ごとに1枚、シールと同じ順番） ----------------
+// 棚紙はシールの並びに関係なく「品番／カラー／サイズ」に固定（楽天の元の表記）。
+// 楽天に無い行（手入力・行を追加）は 1段目＝1段目、2段目を最初の区切りで2段目・3段目に分ける
+function axisOrder(names) {
+  const isColor = n => /カラー|色|color/i.test(n);
+  return names.map((n, i) => i).sort((a, b) => (isColor(names[b]) ? 1 : 0) - (isColor(names[a]) ? 1 : 0) || a - b);
+}
+function shelfLines(p, r) {
+  const info = p.expandedFor ? lookup(p.expandedFor) : null;
+  if (info && r.vi !== undefined && r.vi !== null && info.v[r.vi]) {
+    const vals = info.v[r.vi];
+    return [p.expandedFor].concat(axisOrder(info.a).map(i => vals[i] || "").filter(v => String(v).trim() !== ""));
+  }
+  const sep = (p.layout && sepOf(p.layout, "l2")) || " ";
+  const l2 = String(r.l2 || ""), k = sep ? l2.indexOf(sep) : -1;
+  return [r.l1].concat(k > 0 ? [l2.slice(0, k), l2.slice(k + sep.length)] : [l2]).filter(v => String(v).trim() !== "");
+}
 function shelfItems() {
   const out = [];
   state.products.forEach(p => {
     if (!isPrint(p)) return;
-    p.rows.forEach(r => { if ((parseInt(r.qty, 10) || 0) > 0) out.push({ l1: r.l1, l2: r.l2 }); });
+    p.rows.forEach(r => { if ((parseInt(r.qty, 10) || 0) > 0) out.push(shelfLines(p, r)); });
   });
   return out;
 }
@@ -708,7 +724,7 @@ function printShelf() {
   for (let i = 0; i < items.length; i += 4) {
     pages += `<div class="sp">` + [0, 1, 2, 3].map(k => {
       const it = items[i + k];
-      return it ? `<div class="cell"><div class="s1">${esc(it.l1)}</div><div class="s2">${esc(it.l2)}</div></div>` : `<div class="cell"></div>`;
+      return it ? `<div class="cell">` + it.map((t, n) => `<div class="${n ? "s2" : "s1"}">${esc(t)}</div>`).join("") + `</div>` : `<div class="cell"></div>`;
     }).join("") + `</div>`;
   }
   const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>棚紙</title><style>
@@ -718,11 +734,11 @@ function printShelf() {
     .sp { width: 297mm; height: 210mm; display: grid; grid-template-columns: 148.5mm 148.5mm; grid-template-rows: 105mm 105mm;
           overflow: hidden; break-after: page; page-break-after: always; }
     .sp:last-child { break-after: auto; page-break-after: auto; }
-    .cell { padding: 8mm 9mm; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6mm;
+    .cell { padding: 8mm 9mm; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4mm;
             border: 0.3mm dashed #bbb; overflow: hidden; }   /* 点線＝切り取り線 */
     .s1, .s2 { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.15; font-weight: 700; }
-    .s1 { font-size: 40pt; }
-    .s2 { font-size: 44pt; }
+    .s1 { font-size: 60pt; }   /* 品番（一番大きく） */
+    .s2 { font-size: 36pt; }   /* カラー・サイズ */
   </style></head><body>${pages}<script>
     // はみ出す文字は1行に収まるまで縮める
     document.querySelectorAll(".s1, .s2").forEach(el => {
