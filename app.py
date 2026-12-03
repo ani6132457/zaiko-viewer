@@ -1064,14 +1064,14 @@ def fba_amazon_to_tempostar(df_master) -> dict:
 
 @st.cache_data(show_spinner=False)
 def build_fba_compare_payload(paths_with_mtime: tuple, latest_ymd: str, trend_start_ymd: str,
-                              trend_file_dates: tuple, master_items: tuple) -> str:
+                              trend_file_dates: tuple, master_items: tuple, data_version: int = 0) -> str:
     """FBA在庫比較HTMLに注入するデータ（JSON文字列）。他タブと同じキャッシュ済み集計を流用する。
     引数にファイルの更新時刻を含めるのは、同じ名前のCSVが取得し直されたときに作り直すため。"""
     paths = [p for p, _ in paths_with_mtime]  # 他タブと同じ引数の形（list）で呼んでキャッシュを共有する
     stock_map = get_tempostar_stock_map(paths)
     snap = get_all_sku_snapshot(paths)
     # 在庫推移グラフ用：テンポスター機能のグラフと同じ「直近1年の推移」と「日ごとの内訳」
-    trend_map, event_map = get_stock_trend_and_event_maps(paths_with_mtime, trend_start_ymd)
+    trend_map, event_map = get_stock_trend_and_event_maps(paths_with_mtime, trend_start_ymd, STOCK_EVENT_MAP_VERSION)
 
     def _s(v):
         return "" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v).strip()
@@ -1229,7 +1229,8 @@ def render_fba_compare_tab(file_infos, df_master):
 
     with perf("　Amazon内訳：在庫比較のデータ作成"):
         payload = build_fba_compare_payload(
-            paths_with_mtime, latest_ymd, trend_start_date.strftime("%Y%m%d"), trend_file_dates, master_items
+            paths_with_mtime, latest_ymd, trend_start_date.strftime("%Y%m%d"), trend_file_dates, master_items,
+            STOCK_EVENT_MAP_VERSION,
         )
 
     with open(FBA_COMPARE_HTML, "r", encoding="utf-8") as f:
@@ -1607,8 +1608,14 @@ def compute_stock_event_map(df_main: pd.DataFrame, sku_col: str = "商品コー�
     return event_map
 
 
+# 在庫推移・内訳の集計の版番号。集計の中身（compute_stock_trend_map / compute_stock_event_map）を変えた時は
+# この数字を1つ上げる。キャッシュは呼び出し側の関数しか見ないため、上げないと古い集計結果が使われ続ける。
+#   2: 内訳に手動変更の「誰が・何の理由で」（m）を追加
+STOCK_EVENT_MAP_VERSION = 2
+
+
 @st.cache_data(show_spinner=False)
-def get_stock_trend_and_event_maps(all_paths_with_mtime: tuple, start_yyyymmdd: str):
+def get_stock_trend_and_event_maps(all_paths_with_mtime: tuple, start_yyyymmdd: str, data_version: int = STOCK_EVENT_MAP_VERSION):
     """在庫推移マップと内訳マップを計算して返す。CSVが変わらない限り結果を使い回す
     （検索や日付変更のたびに再計算しないため）。引数にファイルの更新時刻を含めるのは、
     同じ名前のCSVが取得し直されたときにキャッシュを無効にするため。
@@ -4440,6 +4447,7 @@ def _main_impl():
         full_trend_map, full_event_map = get_stock_trend_and_event_maps(
             tuple((fi["path"], os.path.getmtime(fi["path"])) for fi in file_infos),
             trend_start_date.strftime("%Y%m%d"),
+            STOCK_EVENT_MAP_VERSION,
         )
     trend_file_dates = [fi["date"].strftime("%Y-%m-%d") for fi in trend_files]
 
