@@ -64,8 +64,9 @@
   .sepl { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
   .sepn { color: #999; }
   .part { padding: 0 5px; border: 1px solid; border-radius: 4px; }
-  .bulk { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; }
-  .bulktxt, .bulkto { width: 90px; font-size: 13px; padding: 2px 6px; }
+  .bulk { font-size: 12px; color: #888; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; row-gap: 3px; }
+  .bulk > * { white-space: nowrap; flex: none; }
+  .bulktxt, .bulkto { width: 80px; font-size: 13px; padding: 2px 6px; }
   .bulkmode { font-size: 13px; padding: 2px 4px; }
   .bulkarrow { color: #999; }
   .bulk button.small { padding: 2px 7px; }
@@ -83,6 +84,29 @@
   button.catbtn.on { background: #e3f4e6; border-color: #8cc79a; }
   button.catbtn.part { background: #fff7e0; border-color: #e8c66a; }
   .warn { color: #b3261e; font-size: 13px; padding: 0 4px; }
+
+  /* ---------- 棚紙の編集欄（各商品カードの右側） ---------- */
+  .cbody { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .cleft { flex: 0 1 auto; min-width: 0; }
+  .shelfbox { flex: 1 1 340px; min-width: 320px; margin-top: 8px; padding: 8px 10px; border: 1px solid #e2e2e2; border-radius: 8px; background: #fff; }
+  .shelfbox:empty { display: none; }
+  .shtitle { font-size: 13px; font-weight: bold; color: #555; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .shzones { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+  .shzones .zone { min-width: 0; min-height: 30px; padding: 3px 6px; }
+  .shcards { display: flex; flex-wrap: wrap; gap: 8px; }
+  .shm { zoom: 0.34; }
+  .shc { width: 148.5mm; height: 105mm; border: 1px solid #bbb; background: #fff; }
+  .se { outline: none; cursor: text; border-radius: 2mm; }
+  .se:hover { background: #f2f7fd; }
+  .se:focus { background: #fff8d6; box-shadow: 0 0 0 1.5mm #e8c66a; }
+  .se:empty::before { content: "（空）"; color: #ccc; font-weight: 400; }   /* 空の段もクリックして書ける */
+  .se.edited { text-decoration: underline dotted #e08a00; text-underline-offset: 2mm; }
+  /* 棚紙1枚の中身（印刷と同じ指定） */
+  .shc, .cell { padding: 8mm 9mm; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4mm; overflow: hidden; }
+  .sl { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.15; font-weight: 700; color: #000;
+        font-family: "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; }
+  .sl1 { font-size: 60pt; }   /* 1段目（一番大きく） */
+  .sl2 { font-size: 36pt; }   /* 2段目・3段目 */
 
   /* ---------- 印刷用ラベル ---------- */
   h3.pv { font-size: 15px; margin: 18px 4px 6px; }
@@ -439,8 +463,10 @@ function cardHtml(p, pi) {
       <span class="bdg" data-p="${pi}">${badgeFor(p)}</span>
       <button class="small del" data-act="delprod" data-p="${pi}">この商品を削除</button>
     </div>
-    <div class="rowsbox" data-p="${pi}">${rowsHtml(p, pi)}</div>
-    <div class="addrow"><button class="small" data-act="addrow" data-p="${pi}">＋ 行を追加</button></div>
+    <div class="cbody"><div class="cleft">
+      <div class="rowsbox" data-p="${pi}">${rowsHtml(p, pi)}</div>
+      <div class="addrow"><button class="small" data-act="addrow" data-p="${pi}">＋ 行を追加</button></div>
+    </div><div class="shelfbox" data-p="${pi}"></div></div>
   </div>`;
 }
 function renderAll() {
@@ -612,7 +638,7 @@ let _drag = null;
 document.addEventListener("dragstart", e => {
   const c = e.target.closest && e.target.closest(".chip");
   if (!c) return;
-  _drag = { p: +c.dataset.p, t: c.dataset.t };
+  _drag = { p: +c.dataset.p, t: c.dataset.t, k: c.dataset.k || "" };
   e.dataTransfer.effectAllowed = "move";
   try { e.dataTransfer.setData("text/plain", c.dataset.t); } catch (err) {}
   setTimeout(() => c.classList.add("dragging"), 0);
@@ -633,7 +659,7 @@ function dropIndex(zone, x) {
 }
 document.addEventListener("dragover", e => {
   const z = e.target.closest && e.target.closest(".zone");
-  if (!z || !_drag || +z.dataset.p !== _drag.p) return;
+  if (!z || !_drag || +z.dataset.p !== _drag.p || (z.dataset.k || "") !== _drag.k) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = "move";
   document.querySelectorAll(".zone.over").forEach(x => { if (x !== z) x.classList.remove("over"); });
@@ -645,10 +671,18 @@ document.addEventListener("dragover", e => {
 });
 document.addEventListener("drop", e => {
   const z = e.target.closest && e.target.closest(".zone");
-  if (!z || !_drag || +z.dataset.p !== _drag.p) return;
+  if (!z || !_drag || +z.dataset.p !== _drag.p || (z.dataset.k || "") !== _drag.k) return;
   e.preventDefault();
   const pi = _drag.p, t = _drag.t, p = state.products[pi];
   const { i } = dropIndex(z, e.clientX);
+  if (_drag.k === "shelf") {
+    const L0 = getShelf(p).L, L = { s1: L0.s1.slice(), s2: L0.s2.slice(), s3: L0.s3.slice() };
+    SH_LINES.forEach(l => L[l] = L[l].filter(x => x !== t));
+    L[z.dataset.line].splice(i, 0, t);
+    _drag = null;
+    shelfRelayout(pi, L);
+    return;
+  }
   const L = cloneLayout(p.layout);
   L.l1 = L.l1.filter(x => x !== t); L.l2 = L.l2.filter(x => x !== t);
   L[z.dataset.line].splice(i, 0, t);
@@ -693,29 +727,180 @@ document.addEventListener("click", e => {
 });
 
 // ---------------- 棚紙（A4横・2×2、枚数が入った行ごとに1枚、シールと同じ順番） ----------------
-// 棚紙はシールの並びに関係なく「品番／カラー／サイズ」に固定（楽天の元の表記）。
-// 楽天に無い行（手入力・行を追加）は 1段目＝1段目、2段目を最初の区切りで2段目・3段目に分ける
+// 棚紙の段は、シールのブロック（品番・カラー・サイズ…）を「1段目／2段目／3段目」に並べて作る。
+// 中身はシールの文字（一括置換・手直しも反映）をブロックごとに分けて使う。プレビューで直した文字は、同じ文字の棚紙にまとめて効く。
+const SHELF_KEY = "nefuda_shelf_layouts_v1";
+const SH_LINES = ["s1", "s2", "s3"];
 function axisOrder(names) {
   const isColor = n => /カラー|色|color/i.test(n);
   return names.map((n, i) => i).sort((a, b) => (isColor(names[b]) ? 1 : 0) - (isColor(names[a]) ? 1 : 0) || a - b);
 }
-function shelfLines(p, r) {
+// シール側のブロック（楽天に無い商品は「1段目」「2段目(前)」「2段目(後)」の仮ブロック）
+function stickerTokens(p) {
   const info = p.expandedFor ? lookup(p.expandedFor) : null;
-  if (info && r.vi !== undefined && r.vi !== null && info.v[r.vi]) {
-    const vals = info.v[r.vi];
-    return [p.expandedFor].concat(axisOrder(info.a).map(i => vals[i] || "").filter(v => String(v).trim() !== ""));
-  }
-  const sep = (p.layout && sepOf(p.layout, "l2")) || " ";
-  const l2 = String(r.l2 || ""), k = sep ? l2.indexOf(sep) : -1;
-  return [r.l1].concat(k > 0 ? [l2.slice(0, k), l2.slice(k + sep.length)] : [l2]).filter(v => String(v).trim() !== "");
+  if (info && p.layout && validLayout(p.layout, info)) return { rak: true, info, L: p.layout, lines: { l1: p.layout.l1, l2: p.layout.l2 } };
+  return { rak: false, info: null, L: null, lines: { l1: ["L1"], l2: ["L2a", "L2b"] } };
 }
+function shelfTokenLabel(t, st) {
+  if (t === "L1") return "シール1段目";
+  if (t === "L2a") return "2段目（前）";
+  if (t === "L2b") return "2段目（後）";
+  return tokenLabel(t, st.info);
+}
+// シールの1行の文字をブロックごとに分ける
+function mapLine(text, tokens, sep, raw) {
+  const out = {}; tokens.forEach(t => out[t] = "");
+  text = String(text || "");
+  if (raw) {
+    const rawLine = tokens.map(t => raw[t]).filter(x => String(x).trim() !== "").join(sep);
+    if (text === rawLine) { tokens.forEach(t => out[t] = raw[t] || ""); return out; }
+  }
+  if (!text.trim()) return out;
+  const nt = raw ? tokens.filter(t => String(raw[t] || "").trim() !== "") : tokens.slice();
+  if (!nt.length) return out;
+  const f = Math.max(0, nt.findIndex(t => t !== "code"));   // 余った分を入れるブロック（品番以外の最初）
+  if (!sep) { out[nt[f]] = text; return out; }
+  const parts = text.split(sep);
+  if (raw) {   // 元の値に区切り文字が入っている場合（例：NAVY BLUE）も数が合えばそのまま分ける
+    const cnt = nt.map(t => String(raw[t]).split(sep).length);
+    if (cnt.reduce((a, b) => a + b, 0) === parts.length) {
+      let k = 0; nt.forEach((t, i) => { out[t] = parts.slice(k, k + cnt[i]).join(sep); k += cnt[i]; }); return out;
+    }
+  }
+  if (parts.length <= nt.length) { parts.forEach((x, i) => out[nt[i]] = x); return out; }
+  const extra = parts.length - nt.length;
+  let k = 0;
+  nt.forEach((t, i) => { const n = i === f ? extra + 1 : 1; out[t] = parts.slice(k, k + n).join(sep); k += n; });
+  return out;
+}
+function rowTokenVals(p, r, st) {
+  if (st.rak) {
+    const vals = (r.vi !== undefined && r.vi !== null) ? st.info.v[r.vi] : null;
+    const raw = l => vals ? Object.fromEntries(st.lines[l].map(t => [t, tokenValue(t, p.code, vals, st.L)])) : null;
+    return Object.assign({}, mapLine(r.l1, st.lines.l1, sepOf(st.L, "l1"), raw("l1")), mapLine(r.l2, st.lines.l2, sepOf(st.L, "l2"), raw("l2")));
+  }
+  const v = mapLine(r.l2, ["L2a", "L2b"], " ", null);
+  return { L1: String(r.l1 || ""), L2a: v.L2a, L2b: v.L2b };
+}
+function defaultShelfLayout(st) {
+  if (!st.rak) return { s1: ["L1"], s2: ["L2a"], s3: ["L2b"] };
+  const all = st.lines.l1.concat(st.lines.l2);
+  const axisOf = t => { const m = t.match(/^a(\d+)/); return m ? +m[1] : -1; };
+  const ord = axisOrder(st.info.a);
+  const s1 = all.filter(t => t === "code" || axisOf(t) < 0);
+  const s2 = all.filter(t => ord.length && axisOf(t) === ord[0]);
+  const s3 = ord.slice(1).flatMap(ax => all.filter(t => axisOf(t) === ax));
+  return { s1, s2, s3 };
+}
+function loadShelfLayouts() { try { return JSON.parse(localStorage.getItem(SHELF_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function normShelfLayout(L, st) {
+  if (!L) return null;
+  const all = st.lines.l1.concat(st.lines.l2), seen = new Set(), out = {};
+  SH_LINES.forEach(l => {
+    out[l] = (Array.isArray(L[l]) ? L[l] : []).flatMap(t => {
+      if (all.includes(t)) return [t];
+      const parts = all.filter(x => x.startsWith(t + "p"));               // a0 → a0p0, a0p1（選択肢を分割した）
+      if (parts.length) return parts;
+      const base = t.replace(/p\d+$/, "");                                  // a0p0 → a0（分割をやめた）
+      return all.includes(base) ? [base] : [];
+    }).filter(t => !seen.has(t) && seen.add(t));
+  });
+  all.forEach(t => { if (!seen.has(t)) (t === "code" ? out.s1.unshift(t) : out.s3.push(t)); });
+  return out;
+}
+function getShelf(p) {
+  const st = stickerTokens(p);
+  p.shelf = p.shelf || { ed: {} };
+  p.shelf.ed = p.shelf.ed || {};
+  const key = st.rak ? p.expandedFor : "";
+  if (p.shelf.key !== key || !p.shelf.L) {
+    p.shelf.L = (key && normShelfLayout(loadShelfLayouts()[key], st)) || defaultShelfLayout(st);
+    p.shelf.key = key;
+  }
+  p.shelf.L = normShelfLayout(p.shelf.L, st);
+  return { st, L: p.shelf.L, ed: p.shelf.ed };
+}
+// 行 → 棚紙の段（[{n:0..2, o:元の文字, t:表示する文字}]）
+function shelfCard(p, r, sh) {
+  const v = rowTokenVals(p, r, sh.st);
+  return SH_LINES.map((l, n) => {
+    const o = sh.L[l].map(t => v[t] || "").filter(x => String(x).trim() !== "").join(" ");
+    const k = n + "|" + o, ed = Object.prototype.hasOwnProperty.call(sh.ed, k);
+    return { n, o, t: ed ? sh.ed[k] : o, ed };
+  });
+}
+function shelfRows(p) { return p.rows.filter(r => (parseInt(r.qty, 10) || 0) > 0); }
 function shelfItems() {
   const out = [];
   state.products.forEach(p => {
     if (!isPrint(p)) return;
-    p.rows.forEach(r => { if ((parseInt(r.qty, 10) || 0) > 0) out.push(shelfLines(p, r)); });
+    const rows = shelfRows(p); if (!rows.length) return;
+    const sh = getShelf(p);
+    rows.forEach(r => out.push(shelfCard(p, r, sh).filter(x => String(x.t).trim() !== "").map(x => ({ n: x.n, t: x.t }))));
   });
   return out;
+}
+function fitShelf(root) {
+  root.querySelectorAll(".sl").forEach(el => {
+    let pt = el.classList.contains("sl1") ? 60 : 36;
+    el.style.fontSize = "";
+    while (el.scrollWidth > el.clientWidth + 0.5 && pt > 10) { pt -= 1; el.style.fontSize = pt + "pt"; }
+  });
+}
+function renderShelf(pi) {
+  const box = document.querySelector(`.shelfbox[data-p="${pi}"]`), p = state.products[pi];
+  if (!box || !p) return;
+  if (box.contains(document.activeElement) && document.activeElement.classList.contains("se")) return;   // 編集中は描き直さない
+  const rows = shelfRows(p);
+  if (!rows.length) { box.innerHTML = ""; return; }
+  const sh = getShelf(p), st = sh.st;
+  const zone = (l, label) => `<div class="zone" data-k="shelf" data-p="${pi}" data-line="${l}"><span class="zl">${label}</span>` +
+    sh.L[l].map(t => `<span class="chip ${t === "code" ? "c-code" : "c-axis"}" style="${t === "code" || !st.rak ? "" : chipStyle(t, st.info)}" draggable="true" data-k="shelf" data-p="${pi}" data-t="${t}">${esc(shelfTokenLabel(t, st))}</span>`).join("") + `</div>`;
+  const nEd = Object.keys(sh.ed).length;
+  const cards = rows.map(r => `<div class="shm"><div class="shc">` + shelfCard(p, r, sh).map(x =>
+    `<div class="sl ${x.n ? "sl2" : "sl1"} se ${x.ed ? "edited" : ""}" contenteditable="plaintext-only" spellcheck="false" data-p="${pi}" data-n="${x.n}" data-o="${esc(x.o)}" title="クリックして直す（同じ文字の棚紙はまとめて変わります。空にするとその段を出しません）">${esc(x.t)}</div>`).join("") + `</div></div>`).join("");
+  box.innerHTML = `<div class="shtitle">🗂️ 棚紙 ${rows.length}枚` +
+    (nEd ? `<button class="small" data-act="shelfreset" data-p="${pi}">直した文字を元に戻す（${nEd}件）</button>` : "") + `</div>` +
+    `<div class="shzones">${zone("s1", "1段目")}${zone("s2", "2段目")}${zone("s3", "3段目")}</div>` +
+    `<div class="shcards">${cards}</div><div class="hint">ブロックをドラッグで入れ替え／文字をクリックで編集（Enterで確定・Escで取消）</div>`;
+  fitShelf(box);
+  save();
+}
+function renderAllShelves() { state.products.forEach((_, pi) => renderShelf(pi)); }
+function commitShelfEdit(el) {
+  const pi = +el.dataset.p, p = state.products[pi]; if (!p) return;
+  const sh = getShelf(p), k = el.dataset.n + "|" + el.dataset.o;
+  const t = el.textContent.replace(/\s+/g, " ").trim();
+  if (t === el.dataset.o) delete sh.ed[k]; else sh.ed[k] = t;
+  save(); el.blur(); renderShelf(pi); schedulePreview();
+}
+document.addEventListener("focusout", e => {
+  const el = e.target;
+  if (!(el.classList && el.classList.contains("se")) || el._cancel) return;
+  // 同じ商品の別の文字をクリックした場合は、描き直した後もそこにカーソルを置く
+  const nx = e.relatedTarget, box = el.closest(".shelfbox");
+  const idx = nx && nx.classList && nx.classList.contains("se") && box && box.contains(nx) ? Array.from(box.querySelectorAll(".se")).indexOf(nx) : -1;
+  commitShelfEdit(el);
+  if (idx >= 0) { const t = box.querySelectorAll(".se")[idx]; if (t) t.focus(); }
+});
+document.addEventListener("keydown", e => {
+  const el = e.target;
+  if (!(el.classList && el.classList.contains("se")) || e.isComposing) return;
+  if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); el.blur(); }
+  if (e.key === "Escape") { e.preventDefault(); el._cancel = true; el.blur(); renderShelf(+el.dataset.p); }
+}, true);
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-act='shelfreset']"); if (!b) return;
+  e.stopImmediatePropagation();
+  const pi = +b.dataset.p, p = state.products[pi];
+  if (!confirm("この商品の棚紙で直した文字を、すべて元に戻しますか？")) return;
+  p.shelf.ed = {}; save(); renderShelf(pi); schedulePreview();
+}, true);
+function shelfRelayout(pi, L) {
+  const p = state.products[pi], sh = getShelf(p);
+  p.shelf.L = normShelfLayout(L, sh.st);
+  if (sh.st.rak) { try { const all = loadShelfLayouts(); all[p.expandedFor] = p.shelf.L; localStorage.setItem(SHELF_KEY, JSON.stringify(all)); } catch (e) {} }
+  save(); renderShelf(pi); schedulePreview();
 }
 function printShelf() {
   const items = shelfItems();
@@ -724,7 +909,7 @@ function printShelf() {
   for (let i = 0; i < items.length; i += 4) {
     pages += `<div class="sp">` + [0, 1, 2, 3].map(k => {
       const it = items[i + k];
-      return it ? `<div class="cell">` + it.map((t, n) => `<div class="${n ? "s2" : "s1"}">${esc(t)}</div>`).join("") + `</div>` : `<div class="cell"></div>`;
+      return it ? `<div class="cell">` + it.map(x => `<div class="sl ${x.n ? "sl2" : "sl1"}">${esc(x.t)}</div>`).join("") + `</div>` : `<div class="cell"></div>`;
     }).join("") + `</div>`;
   }
   const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>棚紙</title><style>
@@ -736,12 +921,12 @@ function printShelf() {
     .sp:last-child { break-after: auto; page-break-after: auto; }
     .cell { padding: 8mm 9mm; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4mm;
             border: 0.3mm dashed #bbb; overflow: hidden; }   /* 点線＝切り取り線 */
-    .s1, .s2 { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.15; font-weight: 700; }
-    .s1 { font-size: 60pt; }   /* 品番（一番大きく） */
-    .s2 { font-size: 36pt; }   /* カラー・サイズ */
+    .sl { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.15; font-weight: 700; }
+    .sl1 { font-size: 60pt; }   /* 1段目（一番大きく） */
+    .sl2 { font-size: 36pt; }   /* 2段目・3段目 */
   </style></head><body>${pages}<script>
     // はみ出す文字は1行に収まるまで縮める
-    document.querySelectorAll(".s1, .s2").forEach(el => {
+    document.querySelectorAll(".sl").forEach(el => {
       let pt = parseFloat(getComputedStyle(el).fontSize) * 0.75;
       while (el.scrollWidth > el.clientWidth + 0.5 && pt > 10) { pt -= 1; el.style.fontSize = pt + "pt"; }
     });
@@ -821,6 +1006,7 @@ function code39svg(text) {
 }
 function hrHtml(code) { return Array.from(code).map(ch => `<span>${esc(ch)}</span>`).join(""); }
 function renderPreview() {
+  renderAllShelves();
   const { labels, warns, count } = buildLabels();
   _lastCount = count;
   $("warns").innerHTML = warns.map(w => `<div class="warn">⚠️ ${w}</div>`).join("");
