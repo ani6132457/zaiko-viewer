@@ -1547,7 +1547,9 @@ def compute_stock_event_map(df_main: pd.DataFrame, sku_col: str = "商品コー�
     戻り値: {sku: {"YYYY-MM-DD": {"s": 売上数, "c": [[ユーザー名, 回数, 増減合計], ...], "o": その他の増減合計}}}
       s: 受注取込の増減値の合計の符号を反転したもの（＝純粋な売上数）。受注取込が無い日は含めない。
       c: 在庫CSV取込をユーザー名ごとにまとめたもの（回数＝CSV行数）。
-      op / on: 上記以外（WEB画面など）の増減値の「プラス分の合計」「マイナス分の合計」。該当が無ければ含めない。"""
+      op / on: 上記以外（WEB画面など）の増減値の「プラス分の合計」「マイナス分の合計」。該当が無ければ含めない。
+      m: 上記以外（WEB画面・受注修正など、人が手で変えたもの）を、更新理由・ユーザーごとにまとめたもの
+         [[更新理由, ユーザー名, 回数, 増減合計], ...]。グラフで「誰が変えたか」を出すのに使う。"""
     if df_main is None or df_main.empty:
         return {}
     need = {"更新理由", "増減値", "元ファイル"}
@@ -1595,6 +1597,12 @@ def compute_stock_event_map(df_main: pd.DataFrame, sku_col: str = "商品コー�
                 slot["op"] = pos
             if neg:
                 slot["on"] = neg
+
+    # 手動の変更（WEB画面・受注修正など）を、更新理由・ユーザーごとに（増減0の行は除く）
+    man = oth[oth["増減値"] != 0]
+    man_g = man.groupby([sku_col, "_d", "更新理由", "ユーザー"])["増減値"].agg(["size", "sum"])
+    for (sku, d, reason, user), row in zip(man_g.index, man_g.itertuples(index=False)):
+        _slot(sku, d).setdefault("m", []).append([reason, user, int(row[0]), int(row[1])])
 
     return event_map
 
@@ -2560,25 +2568,35 @@ def render_interactive_sku_table(
   }
 
   function signed(n) { return (n > 0 ? "+" : "") + fmtNum(n); }
+  // 手動の在庫変更（WEB画面・受注修正など）の表示名
+  const MANUAL_ICON = { "WEB画面": "✋", "受注修正": "🔁" };
+  function manualLabel(reason) { return (MANUAL_ICON[reason] || "🔧") + " " + escapeHtml(reason); }
 
   // 指定期間の内訳を集計する（startStr〜endStr、両端含む）
   function summarizeEvents(sku, startStr, endStr) {
     const days = EVENTS[sku] || {};
     let sales = 0, hasSales = false, otherPos = 0, otherNeg = 0;
     const users = {};
+    const manual = {};   // 手動の変更：更新理由・ユーザーごと
     Object.keys(days).forEach(function(d) {
       if (d < startStr || d > endStr) return;
       const e = days[d];
       if (e.s !== undefined) { sales += e.s; hasSales = true; }
       if (e.op !== undefined) otherPos += e.op;
       if (e.on !== undefined) otherNeg += e.on;
+      (e.m || []).forEach(function(m) {
+        const k = m[0] + "\u0001" + m[1];
+        if (!manual[k]) manual[k] = { reason: m[0], user: m[1], n: 0, delta: 0 };
+        manual[k].n += m[2];
+        manual[k].delta += m[3];
+      });
       (e.c || []).forEach(function(c) {
         if (!users[c[0]]) users[c[0]] = { n: 0, delta: 0 };
         users[c[0]].n += c[1];
         users[c[0]].delta += c[2];
       });
     });
-    return { sales: sales, hasSales: hasSales, otherPos: otherPos, otherNeg: otherNeg, users: users };
+    return { sales: sales, hasSales: hasSales, otherPos: otherPos, otherNeg: otherNeg, users: users, manual: manual };
   }
 
   function renderPeriodSummary(startStr, endStr) {
@@ -2588,7 +2606,13 @@ def render_interactive_sku_table(
     Object.keys(r.users).forEach(function(u) {
       items.push('<span class="ps-item">📥 在庫CSV取込 ' + escapeHtml(u) + '×' + r.users[u].n + '回（' + signed(r.users[u].delta) + '）</span>');
     });
-    const otherText = otherPosNegText(r.otherPos, r.otherNeg);
+    const manualKeys = Object.keys(r.manual || {});
+    manualKeys.forEach(function(k) {
+      const m = r.manual[k];
+      items.push('<span class="ps-item">' + manualLabel(m.reason) + ' ' + escapeHtml(m.user) + '×' + m.n + '回（' + signed(m.delta) + '）</span>');
+    });
+    // 名前付きの内訳が無い古いデータだけ、従来どおり合計で出す
+    const otherText = manualKeys.length ? "" : otherPosNegText(r.otherPos, r.otherNeg);
     if (otherText) items.push('<span class="ps-item">🔧 その他の増減: <b>' + otherText + '</b></span>');
     periodSummary.innerHTML = '<span class="ps-title">📊 期間合計（' + escapeHtml(startStr) + ' 〜 ' + escapeHtml(endStr) + '）</span>' +
       (items.length ? items.join("") : '<span class="ps-empty">この期間の内訳データはありません</span>');
@@ -2604,8 +2628,18 @@ def render_interactive_sku_table(
     (e.c || []).forEach(function(c) {
       lines.push("📥 在庫CSV取込: " + escapeHtml(c[0]) + (c[1] > 1 ? "×" + c[1] + "回" : "") + "（" + signed(c[2]) + "）");
     });
-    const ot = otherPosNegText(e.op || 0, e.on || 0);
-    if (ot) lines.push("🔧 その他: " + ot);
+    if (e.m && e.m.length) {
+      const byReason = {};
+      e.m.forEach(function(m) { (byReason[m[0]] = byReason[m[0]] || []).push(m); });
+      Object.keys(byReason).forEach(function(reason) {
+        lines.push(manualLabel(reason) + "：" + byReason[reason].map(function(m) {
+          return escapeHtml(m[1]) + " " + signed(m[3]) + (m[2] > 1 ? "（" + m[2] + "回）" : "");
+        }).join("／"));
+      });
+    } else {
+      const ot = otherPosNegText(e.op || 0, e.on || 0);
+      if (ot) lines.push("🔧 その他: " + ot);
+    }
     if (!lines.length) return "";
     return '<div style="margin-top:4px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.3);">' +
       '<span style="opacity:0.7;">この日の内訳</span><br>' + lines.join("<br>") + "</div>";
@@ -2659,7 +2693,7 @@ def render_interactive_sku_table(
     let pointsSvg = "";        // 変動があった点（手前に描く・反応エリア大）
     let filledSvg = "";        // 変動が無かった日の点（奥に描く・反応エリア小）
     let auraSvg = "";
-    let hasAura = false, hasFilled = false, hasOrder = false, orderSvg = "", orderLabelSvg = "";
+    let hasAura = false, hasManualAura = false, hasFilled = false, hasOrder = false, orderSvg = "", orderLabelSvg = "";
     let prevVal = null;
     points.forEach(function(p, i) {
       const x = xAt(i), y = yAt(p.value);
@@ -2682,10 +2716,17 @@ def render_interactive_sku_table(
           '<rect x="' + (x - 26) + '" y="' + (plotBottom + 4) + '" width="52" height="20" rx="6" fill="#FFF1DC" stroke="#FFD8A8"></rect>' +
           '<text x="' + x + '" y="' + (plotBottom + 18) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#E26A12" pointer-events="none">📦注文</text></g>';
       }
-      if (ev && ev.c && ev.c.length) {
+      const hasCsvEv = !!(ev && ev.c && ev.c.length);
+      const hasManualEv = !!(ev && ((ev.m && ev.m.length) || ev.op || ev.on));
+      if (hasCsvEv) {
         hasAura = true;
         auraSvg += '<circle class="chart-aura" cx="' + x + '" cy="' + y + '" r="17" fill="url(#aura_' + KEY + ')"></circle>' +
           '<circle class="chart-aura-ring" cx="' + x + '" cy="' + y + '" r="8.5" fill="none" stroke="#2EC5FF" stroke-width="1.5" opacity="0.9" pointer-events="none"></circle>';
+      }
+      if (hasManualEv) {
+        hasManualAura = true;
+        auraSvg += (hasCsvEv ? '' : '<circle class="chart-aura" cx="' + x + '" cy="' + y + '" r="17" fill="url(#aura2_' + KEY + ')"></circle>') +
+          '<circle class="chart-aura-ring" cx="' + x + '" cy="' + y + '" r="' + (hasCsvEv ? 12.5 : 8.5) + '" fill="none" stroke="#FF9F1C" stroke-width="1.8" opacity="0.95" pointer-events="none"></circle>';
       }
       const real = p.real !== false;
       if (!real) hasFilled = true;
@@ -2736,17 +2777,23 @@ def render_interactive_sku_table(
       '<defs><radialGradient id="aura_' + KEY + '">' +
         '<stop offset="0" stop-color="#2EC5FF" stop-opacity="0.75"></stop>' +
         '<stop offset="0.55" stop-color="#2EC5FF" stop-opacity="0.28"></stop>' +
-        '<stop offset="1" stop-color="#2EC5FF" stop-opacity="0"></stop></radialGradient></defs>' +
+        '<stop offset="1" stop-color="#2EC5FF" stop-opacity="0"></stop></radialGradient>' +
+      '<radialGradient id="aura2_' + KEY + '">' +
+        '<stop offset="0" stop-color="#FF9F1C" stop-opacity="0.75"></stop>' +
+        '<stop offset="0.55" stop-color="#FF9F1C" stop-opacity="0.28"></stop>' +
+        '<stop offset="1" stop-color="#FF9F1C" stop-opacity="0"></stop></radialGradient></defs>' +
       '<path d="' + pathD + '" fill="none" stroke="#7B5FFF" stroke-width="2"></path>' +
       monthLinesSvg + orderSvg + auraSvg + filledSvg + pointsSvg + xLabelsSvg + orderLabelSvg +
       '</svg>' +
       '<div class="chart-tooltip"></div>' +
       '</div>' +
       '<div class="chart-legend">' +
-        (hasOrder ? '<span style="color:#E26A12;">┆ オレンジの点線＝発注履歴の注文日（下の「📦注文」にカーソルを合わせると属性・注文数を表示）</span>' + (hasAura || hasFilled ? '　／　' : '') : '') +
-        (hasAura ? '◎ 青いオーラ＝その日に在庫CSV取込があった点' : '') +
-        (hasAura && hasFilled ? '　／　' : '') +
-        (hasFilled ? '薄い小さな点＝在庫の変動がなかった日' : '') +
+        (hasOrder ? '<span style="color:#E26A12;">┆ オレンジの点線＝発注履歴の注文日（下の「📦注文」にカーソルを合わせると属性・注文数を表示）</span>' + (hasAura || hasManualAura || hasFilled ? '　／　' : '') : '') +
+        [
+          hasAura ? '<span style="color:#1C9BD1;">◎ 青いオーラ＝その日に在庫CSV取込があった点</span>' : '',
+          hasManualAura ? '<span style="color:#E8890C;">◎ オレンジのオーラ＝その日にWEB画面などで手動の在庫変更があった点</span>' : '',
+          hasFilled ? '薄い小さな点＝在庫の変動がなかった日' : '',
+        ].filter(Boolean).join('　／　') +
       '</div>';
   }
 

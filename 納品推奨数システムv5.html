@@ -1130,6 +1130,9 @@ const SC = {
 
 function scFmtNum(v) { return (v == null || v === '') ? '' : Number(v).toLocaleString('ja-JP'); }
 function scSigned(n) { return (n > 0 ? '+' : '') + scFmtNum(n); }
+// 手動の在庫変更（WEB画面・受注修正など）の表示名
+const SC_MANUAL_ICON = { 'WEB画面': '✋', '受注修正': '🔁' };
+function scManualLabel(reason) { return (SC_MANUAL_ICON[reason] || '🔧') + ' ' + esc(reason); }
 function scOtherText(pos, neg) {
   const parts = [];
   if (pos) parts.push('+' + scFmtNum(pos));
@@ -1142,19 +1145,26 @@ function scSummarize(sku, startStr, endStr) {
   const days = SC.events[sku] || {};
   let sales = 0, hasSales = false, otherPos = 0, otherNeg = 0;
   const users = {};
+  const manual = {};   // 手動の変更：更新理由・ユーザーごと
   Object.keys(days).forEach(d => {
     if (d < startStr || d > endStr) return;
     const e = days[d];
     if (e.s !== undefined) { sales += e.s; hasSales = true; }
     if (e.op !== undefined) otherPos += e.op;
     if (e.on !== undefined) otherNeg += e.on;
+    (e.m || []).forEach(m => {
+      const k = m[0] + '\u0001' + m[1];
+      if (!manual[k]) manual[k] = { reason: m[0], user: m[1], n: 0, delta: 0 };
+      manual[k].n += m[2];
+      manual[k].delta += m[3];
+    });
     (e.c || []).forEach(c => {
       if (!users[c[0]]) users[c[0]] = { n: 0, delta: 0 };
       users[c[0]].n += c[1];
       users[c[0]].delta += c[2];
     });
   });
-  return { sales, hasSales, otherPos, otherNeg, users };
+  return { sales, hasSales, otherPos, otherNeg, users, manual };
 }
 
 function scRenderSummary(startStr, endStr) {
@@ -1165,7 +1175,13 @@ function scRenderSummary(startStr, endStr) {
   Object.keys(r.users).forEach(u => {
     items.push('<span class="ps-item">📥 在庫CSV取込 ' + esc(u) + '×' + r.users[u].n + '回（' + scSigned(r.users[u].delta) + '）</span>');
   });
-  const ot = scOtherText(r.otherPos, r.otherNeg);
+  const manualKeys = Object.keys(r.manual || {});
+  manualKeys.forEach(k => {
+    const m = r.manual[k];
+    items.push('<span class="ps-item">' + scManualLabel(m.reason) + ' ' + esc(m.user) + '×' + m.n + '回（' + scSigned(m.delta) + '）</span>');
+  });
+  // 名前付きの内訳が無い古いデータだけ、従来どおり合計で出す
+  const ot = manualKeys.length ? '' : scOtherText(r.otherPos, r.otherNeg);
   if (ot) items.push('<span class="ps-item">🔧 その他の増減: <b>' + ot + '</b></span>');
   el.innerHTML = '<span class="ps-title">📊 期間合計（' + esc(startStr) + ' 〜 ' + esc(endStr) + '）</span>' +
     (items.length ? items.join('') : '<span class="ps-empty">この期間の内訳データはありません</span>');
@@ -1181,8 +1197,17 @@ function scDayLines(sku, dateStr) {
   (e.c || []).forEach(c => {
     lines.push('📥 在庫CSV取込: ' + esc(c[0]) + (c[1] > 1 ? '×' + c[1] + '回' : '') + '（' + scSigned(c[2]) + '）');
   });
-  const ot = scOtherText(e.op || 0, e.on || 0);
-  if (ot) lines.push('🔧 その他: ' + ot);
+  if (e.m && e.m.length) {
+    const byReason = {};
+    e.m.forEach(m => { (byReason[m[0]] = byReason[m[0]] || []).push(m); });
+    Object.keys(byReason).forEach(reason => {
+      lines.push(scManualLabel(reason) + '：' + byReason[reason].map(m =>
+        esc(m[1]) + ' ' + scSigned(m[3]) + (m[2] > 1 ? '（' + m[2] + '回）' : '')).join('／'));
+    });
+  } else {
+    const ot = scOtherText(e.op || 0, e.on || 0);
+    if (ot) lines.push('🔧 その他: ' + ot);
+  }
   if (!lines.length) return '';
   return '<div style="margin-top:4px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.3);">' +
     '<span style="opacity:0.7;">この日の内訳</span><br>' + lines.join('<br>') + '</div>';
@@ -1226,7 +1251,7 @@ function scBuildSvg(points) {
   }
 
   let pathD = '', pointsSvg = '', filledSvg = '', auraSvg = '', orderSvg = '', orderLabelSvg = '';
-  let hasAura = false, hasFilled = false, hasOrder = false, prevVal = null;
+  let hasAura = false, hasManualAura = false, hasFilled = false, hasOrder = false, prevVal = null;
   points.forEach((p, i) => {
     const x = xAt(i), y = yAt(p.value);
     pathD += (i === 0 ? 'M' : 'L') + x + ',' + y + ' ';
@@ -1241,10 +1266,18 @@ function scBuildSvg(points) {
         '<rect x="' + (x - 26) + '" y="' + (plotBottom + 4) + '" width="52" height="20" rx="6" fill="#FFF1DC" stroke="#FFD8A8"></rect>' +
         '<text x="' + x + '" y="' + (plotBottom + 18) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#E26A12" pointer-events="none">📦注文</text></g>';
     }
-    if (ev && ev.c && ev.c.length) {
+    const hasCsvEv = !!(ev && ev.c && ev.c.length);
+    const hasManualEv = !!(ev && ((ev.m && ev.m.length) || ev.op || ev.on));
+    if (hasCsvEv) {
       hasAura = true;
       auraSvg += '<circle class="sc-aura" cx="' + x + '" cy="' + y + '" r="17" fill="url(#sc_aura)"></circle>' +
         '<circle cx="' + x + '" cy="' + y + '" r="8.5" fill="none" stroke="#2EC5FF" stroke-width="1.5" opacity="0.9" pointer-events="none"></circle>';
+    }
+    // 手動の在庫変更（WEB画面など）はオレンジ。在庫CSV取込と同じ日は、青の外側にオレンジの輪
+    if (hasManualEv) {
+      hasManualAura = true;
+      auraSvg += (hasCsvEv ? '' : '<circle class="sc-aura" cx="' + x + '" cy="' + y + '" r="17" fill="url(#sc_aura2)"></circle>') +
+        '<circle cx="' + x + '" cy="' + y + '" r="' + (hasCsvEv ? 12.5 : 8.5) + '" fill="none" stroke="#FF9F1C" stroke-width="1.8" opacity="0.95" pointer-events="none"></circle>';
     }
     const real = p.real !== false;
     if (!real) hasFilled = true;
@@ -1293,7 +1326,11 @@ function scBuildSvg(points) {
     '<defs><radialGradient id="sc_aura">' +
       '<stop offset="0" stop-color="#2EC5FF" stop-opacity="0.75"></stop>' +
       '<stop offset="0.55" stop-color="#2EC5FF" stop-opacity="0.28"></stop>' +
-      '<stop offset="1" stop-color="#2EC5FF" stop-opacity="0"></stop></radialGradient></defs>' +
+      '<stop offset="1" stop-color="#2EC5FF" stop-opacity="0"></stop></radialGradient>' +
+      '<radialGradient id="sc_aura2">' +
+      '<stop offset="0" stop-color="#FF9F1C" stop-opacity="0.75"></stop>' +
+      '<stop offset="0.55" stop-color="#FF9F1C" stop-opacity="0.28"></stop>' +
+      '<stop offset="1" stop-color="#FF9F1C" stop-opacity="0"></stop></radialGradient></defs>' +
     monthLinesSvg + orderSvg +
     '<path d="' + pathD + '" fill="none" stroke="#7B5FFF" stroke-width="2"></path>' +
     auraSvg + filledSvg + pointsSvg + xLabelsSvg + orderLabelSvg +
@@ -1301,10 +1338,12 @@ function scBuildSvg(points) {
     '<div class="sc-tooltip"></div>' +
     '</div>' +
     '<div class="sc-legend">' +
-      (hasOrder ? '<span style="color:#E26A12;">┆ オレンジの点線＝発注履歴の注文日（下の「📦注文」にカーソルを合わせると属性・注文数を表示）</span>' + (hasAura || hasFilled ? '　／　' : '') : '') +
-      (hasAura ? '◎ 青いオーラ＝その日に在庫CSV取込があった点' : '') +
-      (hasAura && hasFilled ? '　／　' : '') +
-      (hasFilled ? '薄い小さな点＝在庫の変動がなかった日' : '') +
+      (hasOrder ? '<span style="color:#E26A12;">┆ オレンジの点線＝発注履歴の注文日（下の「📦注文」にカーソルを合わせると属性・注文数を表示）</span>' + (hasAura || hasManualAura || hasFilled ? '　／　' : '') : '') +
+      [
+        hasAura ? '<span style="color:#1C9BD1;">◎ 青いオーラ＝その日に在庫CSV取込があった点</span>' : '',
+        hasManualAura ? '<span style="color:#E8890C;">◎ オレンジのオーラ＝その日にWEB画面などで手動の在庫変更があった点</span>' : '',
+        hasFilled ? '薄い小さな点＝在庫の変動がなかった日' : '',
+      ].filter(Boolean).join('　／　') +
     '</div>';
 }
 
