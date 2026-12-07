@@ -777,6 +777,21 @@
     });
   }
 
+  // ---------- 列の色分け：FBA在庫合計から右の列を1列おきに薄い紫に（表示中の列で数える） ----------
+  const STRIPE_BG = "rgba(124,92,255,0.07)";
+  function updateColStripes() {
+    let st = document.getElementById("colStripes");
+    if (!st) { st = document.createElement("style"); st.id = "colStripes"; document.head.appendChild(st); }
+    const ths = Array.from($("thead").querySelectorAll("th"));
+    const i0 = ths.findIndex(th => th.dataset.col === "fTotal");
+    let css = "";
+    if (i0 >= 0) for (let i = i0; i < ths.length; i += 2) {
+      css += `#tbody td:nth-child(${i + 1}) { background-color: ${STRIPE_BG}; } ` +
+             `#thead th:nth-child(${i + 1}) { background-image: linear-gradient(${STRIPE_BG}, ${STRIPE_BG}); } `;
+    }
+    st.textContent = css;
+  }
+
   // ---------- 一覧 ----------
   const overStock = (r, q) => q > 0 && r.tStock != null && q > r.tStock;
   function cell(c, r) {
@@ -836,6 +851,7 @@
           return `<tr class="r ${dmode && S.selected.has(r.asku) ? "picked" : ""}" data-i="${i}">` + pre + cols.map(c => cell(c, r)).join("") + "</tr>";
         }).join("")
       : `<tr><td colspan="${colCount}" class="empty">${dmode ? "納品数が入力された商品がありません" : "該当する商品がありません"}</td></tr>`;
+    updateColStripes();
 
     const from = rows.length ? S.page * PAGE + 1 : 0, to = Math.min(rows.length, (S.page + 1) * PAGE);
     $("pager").innerHTML =
