@@ -284,7 +284,7 @@
 <div id="main" style="display:none">
   <div class="stats" id="stats"></div>
   <div class="note">
-    FBA在庫合計＝レポートの「販売可能な商品の合計」（在庫あり＋FC処理中＋出荷待ち＋FC移管中＋入荷待ち。販売不可は含まない）。
+    FBA在庫合計＝レポートの「販売可能な商品の合計」（在庫あり＋FC処理中＋購入者からの注文＋FC移管中＋入荷待ち。販売不可は含まない）。
     各列見出しの ▼ で、Excelのように値を選んで絞り込めます（もう一度 ▼ を押すと閉じます）。
     画像や数値の欄をクリックすると在庫推移グラフが開きます（商品コード〜FNSKUの欄はコピー用のため、クリックしても開きません）。
   </div>
@@ -298,7 +298,7 @@
   <div class="card">
     <div class="controls">
       <div class="seg" id="seg"></div>
-      <input type="search" id="kw" placeholder="🔍 商品コード・Amazon SKU・商品名・ASIN・FNSKU">
+      <input type="search" id="kw" placeholder="🔍 商品コード・SKUコード・Amazon SKU・商品名・ASIN・FNSKU">
       <label class="chk"><input type="checkbox" id="hideZero">FBA在庫合計0の商品を除く</label>
       <button class="btn" id="colBtn">表示する列 ▾</button>
       <button class="btn warn" id="clearFilters" style="display:none">フィルターをすべて解除</button>
@@ -353,7 +353,8 @@
 
   const COLS = [
     { k: "img",    l: "画像",             t: "img",  def: true },
-    { k: "code",   l: "商品コード",       t: "mono", def: true, fixed: true },
+    { k: "base",   l: "商品コード",       t: "mono", def: true, fixed: true },   // テンポスター商品基本コード（例 7987662）
+    { k: "code",   l: "SKUコード",        t: "mono" },                            // テンポスター商品コード（例 7987662X11Y13）
     { k: "asku",   l: "Amazon SKU",       t: "mono", def: true },
     { k: "name",   l: "商品名",           t: "name", def: true },
     { k: "a1",     l: "属性1名",          t: "text", def: true },
@@ -364,7 +365,7 @@
     { k: "fTotal", l: "FBA在庫合計",      t: "num",  def: true },
     { k: "fAvail", l: "在庫あり",         t: "num" },
     { k: "fProc",  l: "FC処理中",         t: "num" },
-    { k: "fShip",  l: "出荷待ち",         t: "num" },
+    { k: "fShip",  l: "購入者からの注文", t: "num",  def: true },   // レポートの「入出荷作業中 - 出荷待ち」
     { k: "fTrans", l: "FC移管中",         t: "num" },
     { k: "fIn",    l: "入荷待ち",         t: "num" },
     { k: "fUns",   l: "販売不可",         t: "num" },
@@ -406,9 +407,16 @@
               rawCsv: null, fileName: "", userPresets: [] };
   try {
     const saved = JSON.parse(localStorage.getItem("fbaCmpShown_v4") || "null");
-    if (Array.isArray(saved)) S.shown = new Set(saved.filter(k => COL[k]));
+    if (Array.isArray(saved)) {
+      S.shown = new Set(saved.filter(k => COL[k]));
+      if (!localStorage.getItem("fbaCmpShownMig_v5")) {   // 列の変更（v5）：一度だけ調整
+        S.shown.add("fShip"); S.shown.delete("code");
+        localStorage.setItem("fbaCmpShown_v4", JSON.stringify([...S.shown]));
+      }
+    }
+    localStorage.setItem("fbaCmpShownMig_v5", "1");
   } catch (e) {}
-  S.shown.add("code"); S.shown.add("qty");
+  S.shown.add("base"); S.shown.add("qty");
   try { S.userPresets = JSON.parse(localStorage.getItem("fbaCmpPresets_v1") || "[]") || []; } catch (e) { S.userPresets = []; }
   const filters = () => S.filtersBy[S.mode];
 
@@ -498,6 +506,9 @@
       } else {
         rec.matched = false;
         rec.tStock = null; rec.name = o.aname || ""; rec.img = ""; rec.a1 = ""; rec.a2 = "";
+        // テンポスターに無い商品：7987662X11Y13 の形なら「X〜Y〜」を外す。形が違うものはSKUをそのまま
+        const m = String(o.code).match(/^(.+?)[XＸ]\d+[YＹ]\d+$/);
+        rec.base = m ? m[1] : o.code;
       }
       all.push(rec);
     });
@@ -714,7 +725,7 @@
 
   const isNumCol = c => c.t === "num" || c.t === "days" || c.t === "qty";
   // ダブルクリックでコピーすることがある列（クリックしてもグラフを開かない）
-  const COPY_COLS = new Set(["code", "asku", "name", "a1", "a2", "asin", "fnsku"]);
+  const COPY_COLS = new Set(["base", "code", "asku", "name", "a1", "a2", "asin", "fnsku"]);
   const shownCols = () => COLS.filter(c => S.shown.has(c.k));
   const val = (r, k) => k === "qty" ? qtyOf(r) : (k === "grp" ? (S.group[r.asku] || null) : r[k]);
 
@@ -784,7 +795,7 @@
       case "days":
         if (v == null || v === "") return `<td class="num"></td>`;
         return `<td class="num ${v === 0 ? "zero" : ""}">${fmtDays(v)}</td>`;
-      case "mono": return `<td class="mono cell-text ${c.k === "code" || c.k === "asku" ? "wrapcode" : ""}">${esc(v)}</td>`;
+      case "mono": return `<td class="mono cell-text ${c.k === "code" || c.k === "base" || c.k === "asku" ? "wrapcode" : ""}">${esc(v)}</td>`;
       case "name": return `<td class="cell-text"><div class="name" title="${esc(v)}">${esc(v)}</div></td>`;
       case "alert": { const a = ALERT[v]; return `<td>${a ? `<span class="tag ${a[1]}">${a[0]}</span>` : esc(v)}</td>`; }
       default: return `<td class="${COPY_COLS.has(c.k) ? "cell-text" : ""}">${esc(v)}</td>`;
@@ -953,7 +964,7 @@
     const n = qtyOf(r);
     if (overStock(r, n)) {
       const ok = confirm(`納品数（${fmt(n)}）がテンポスター在庫（${fmt(r.tStock)}）を超えています。\n\n` +
-                         `Amazon SKU：${r.asku}\n商品コード：${r.code}\n\nこのまま入力しますか？`);
+                         `Amazon SKU：${r.asku}\nSKUコード：${r.code}\n\nこのまま入力しますか？`);
       if (!ok) {
         const prev = inp.dataset.prev || "";
         inp.value = prev;
@@ -1075,9 +1086,9 @@
   // ---------- CSVエクスポート／インポート（作業の引き継ぎ） ----------
   $("exportCsv").addEventListener("click", () => {
     const rows = sortRows(baseRows());
-    const head = ["Amazon SKU", "商品コード", "商品名", "属性1名", "属性2名", "ASIN", "FNSKU", "FBA在庫合計", "過去30日販売数",
+    const head = ["Amazon SKU", "商品コード", "SKUコード", "商品名", "属性1名", "属性2名", "ASIN", "FNSKU", "FBA在庫合計", "過去30日販売数",
                   "在庫日数（受領中含む）", "Amazon推奨補充数", "テンポスター現在庫", "納品数(入力)", "グループ"];
-    const body = rows.map(r => [r.asku, r.code, r.name, r.a1, r.a2, r.asin, r.fnsku, r.fTotal, r.f30, fmtDays(r.fDays),
+    const body = rows.map(r => [r.asku, r.base, r.code, r.name, r.a1, r.a2, r.asin, r.fnsku, r.fTotal, r.f30, fmtDays(r.fDays),
       r.fRec, r.tStock, qtyOf(r), S.group[r.asku] || ""].map(csvCell).join(","));
     downloadBlob(new Blob(["﻿" + head.join(",") + "\n" + body.join("\n")], { type: "text/csv" }), `FBA納品数_${today()}.csv`);
   });
@@ -1701,7 +1712,7 @@
     return '<div class="breakdown"><div class="bt">📦 FBA在庫の内訳（在庫補充レポート）</div>' +
       chips([["テンポスター現在庫", r.tStock == null ? "（データなし）" : fmt(r.tStock), true], ["FBA在庫合計", n(r.fTotal), true],
              ["過去30日販売数", n(r.f30)], ["在庫日数（受領中含む）", r.fDays == null ? "-" : fmtDays(r.fDays)], ["Amazon推奨補充数", n(r.fRec)]]) +
-      chips([["在庫あり", n(r.fAvail)], ["FC処理中", n(r.fProc)], ["出荷待ち", n(r.fShip)], ["FC移管中", n(r.fTrans)],
+      chips([["在庫あり", n(r.fAvail)], ["FC処理中", n(r.fProc)], ["購入者からの注文", n(r.fShip)], ["FC移管中", n(r.fTrans)],
              ["入荷待ち", n(r.fIn)], ["販売不可", n(r.fUns)]]) +
       "</div>";
   }
