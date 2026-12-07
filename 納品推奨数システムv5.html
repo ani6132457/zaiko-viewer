@@ -2148,13 +2148,29 @@ const COLS = [
   { key:'status',        label:'ステータス',        align:'l', type:'str', val: r => getStatusLabel(r) },
 ];
 // 最初から隠しておく列（「表示する列」で出せる）
-const DEFAULT_HIDDEN = ['tempostarStock', 'firstSaleDate'];
+const DEFAULT_HIDDEN = ['firstSaleDate'];
 const COLVIS_KEY = 'zozo_hidden_cols_v1';
 let hiddenCols = (function () {
-  try { const v = JSON.parse(localStorage.getItem(COLVIS_KEY) || 'null'); if (Array.isArray(v)) return v; } catch (e) {}
-  return DEFAULT_HIDDEN.slice();
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(COLVIS_KEY) || 'null'); } catch (e) {}
+  if (!Array.isArray(v)) v = DEFAULT_HIDDEN.slice();
+  // v2：楽天在庫は表示に戻す（一度だけ）。リアルタイム在庫は下の RT_VIS で管理する
+  try {
+    if (!localStorage.getItem('zozo_colvis_mig_v2')) {
+      v = v.filter(k => k !== 'tempostarStock');
+      localStorage.setItem(COLVIS_KEY, JSON.stringify(v));
+      localStorage.setItem('zozo_colvis_mig_v2', '1');
+    }
+  } catch (e) {}
+  return v.filter(k => k !== 'zozoRt');
 })();
-function visCols() { return COLS.filter(c => !hiddenCols.includes(c.key)); }
+// ZOZO(リアルタイム)在庫：CSVを入れたときは表示・無いときは非表示が初期値。「表示する列」で手でも切り替えられる（CSVあり／なし別々に覚える）
+const RT_VIS_KEY = 'zozo_rt_vis_v1';
+let RT_VIS = { withCsv: true, noCsv: false };
+try { const v = JSON.parse(localStorage.getItem(RT_VIS_KEY) || 'null'); if (v && typeof v === 'object') RT_VIS = Object.assign(RT_VIS, v); } catch (e) {}
+function rtShown() { return rawMuse ? RT_VIS.withCsv : RT_VIS.noCsv; }
+function isColHidden(k) { return k === 'zozoRt' ? !rtShown() : hiddenCols.includes(k); }
+function visCols() { return COLS.filter(c => !isColHidden(c.key)); }
 function colVal(c, r) { return c.val ? c.val(r) : r[c.key]; }
 
 function toggleColvis() {
@@ -2165,19 +2181,21 @@ function toggleColvis() {
 }
 function renderColvis() {
   const el = document.getElementById('colvis');
-  el.innerHTML = COLS.map(c => `<span class="cv ${hiddenCols.includes(c.key) ? '' : 'on'}" data-k="${c.key}">${esc(c.label)}</span>`).join('') +
+  el.innerHTML = COLS.map(c => `<span class="cv ${isColHidden(c.key) ? '' : 'on'}" data-k="${c.key}">${esc(c.label)}</span>`).join('') +
     `<span class="cv" data-k="__reset" style="border-style:dashed">↺ 初期の表示に戻す</span>`;
   el.querySelectorAll('.cv').forEach(sp => sp.addEventListener('click', () => {
     const k = sp.dataset.k;
-    if (k === '__reset') hiddenCols = DEFAULT_HIDDEN.slice();
+    if (k === '__reset') { hiddenCols = DEFAULT_HIDDEN.slice(); RT_VIS = { withCsv: true, noCsv: false }; }
+    else if (k === 'zozoRt') { if (rtShown() && visCols().length <= 1) return; RT_VIS[rawMuse ? 'withCsv' : 'noCsv'] = !rtShown(); }
     else if (hiddenCols.includes(k)) hiddenCols = hiddenCols.filter(x => x !== k);
     else if (visCols().length > 1) hiddenCols.push(k);
-    try { localStorage.setItem(COLVIS_KEY, JSON.stringify(hiddenCols)); } catch (e) {}
+    try { localStorage.setItem(COLVIS_KEY, JSON.stringify(hiddenCols)); localStorage.setItem(RT_VIS_KEY, JSON.stringify(RT_VIS)); } catch (e) {}
     renderColvis();
     render();
   }));
   const btn = document.getElementById('colvis-btn');
-  if (btn) btn.textContent = hiddenCols.length ? `表示する列（${hiddenCols.length}列を非表示）▾` : '表示する列 ▾';
+  const nHidden = COLS.filter(c => isColHidden(c.key)).length;
+  if (btn) btn.textContent = nHidden ? `表示する列（${nHidden}列を非表示）▾` : '表示する列 ▾';
 }
 
 // ── ZOZO（リアルタイム）在庫：MUSEの在庫状況CSV ──
@@ -2366,6 +2384,21 @@ document.addEventListener('mousedown', e => {
   if (fmenuKey && fmenuEl && !fmenuEl.contains(e.target) && !(e.target.closest && e.target.closest('.fbtn'))) closeFilter();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && fmenuKey) closeFilter(); });
+
+// ── 列の色分け：ZOZO在庫から右の列を1列おきに薄い青に（表示中の列で数える） ──
+const STRIPE_BG = 'rgba(26,86,219,0.06)';
+function updateColStripes() {
+  let st = document.getElementById('colStripes');
+  if (!st) { st = document.createElement('style'); st.id = 'colStripes'; document.head.appendChild(st); }
+  const ths = Array.from(document.querySelectorAll('#thead-row > th'));
+  const i0 = ths.findIndex(th => th.dataset.k === 'currentStock');
+  let css = '';
+  if (i0 >= 0) for (let i = i0; i < ths.length; i += 2) {
+    css += `#tbody > tr > td:nth-child(${i + 1}) { background-color: ${STRIPE_BG}; } ` +
+           `#thead-row > th:nth-child(${i + 1}) { background-image: linear-gradient(${STRIPE_BG}, ${STRIPE_BG}); } `;
+  }
+  st.textContent = css;
+}
 
 function buildHeader() {
   const tr = document.getElementById('thead-row');
@@ -2576,6 +2609,7 @@ function render() {
         ${visCols().map(c => CELL[c.key](r)).join('')}
       </tr>`).join('');
   }
+  updateColStripes();
 
   scheduleSticky();
 
