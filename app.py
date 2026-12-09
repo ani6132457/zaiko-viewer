@@ -4026,7 +4026,7 @@ def render_fetch_tab():
 # ※ パスワード認証の状態（fetch_tab_ok 等）は、安全のため記録しない。
 _PERSIST_STATE_KEYS = [
     "sku_applied", "restock_applied", "alert_applied",
-    "sku_keyword", "sku_start_date", "sku_end_date", "sku_min_sales", "sku_forecast_start", "sku_forecast_end",
+    "sku_keyword", "sku_start_date", "sku_end_date", "sku_seen_max", "sku_min_sales", "sku_forecast_start", "sku_forecast_end",
     "rs_keyword", "rs_min_sales", "rs_months", "rs_target_days", "rs_max_stock", "rs_forecast_start", "rs_forecast_end",
     "alert_keyword", "alert_months", "alert_days",
     "order_history_search",
@@ -4506,6 +4506,16 @@ def _main_impl():
         st.session_state["sku_start_date"] = default_start
     if "sku_end_date" not in st.session_state:
         st.session_state["sku_end_date"] = max_date
+    # 新しい日の在庫変動ログを取得したら（手動・自動とも）、集計期間の終了日を最新日にし、
+    # 開始日も同じ日数だけ進める（期間の長さを保つ）。最後に見た最新日は URL にも記録して、再起動後も判定できるようにする。
+    seen_max = st.session_state.get("sku_seen_max")
+    if seen_max != max_date:
+        cur_s, cur_e = st.session_state["sku_start_date"], st.session_state["sku_end_date"]
+        if cur_e < max_date:
+            span = max(cur_e - cur_s, timedelta(0))
+            st.session_state["sku_end_date"] = max_date
+            st.session_state["sku_start_date"] = max(min_date, max_date - span)
+        st.session_state["sku_seen_max"] = max_date
     if "sku_min_sales" not in st.session_state:
         st.session_state["sku_min_sales"] = 0
     if "sku_forecast_start" not in st.session_state:
