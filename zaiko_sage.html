@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: "Yu Gothic UI", "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; color: #222; background: #fff; }
+  body { padding: 4px 2px 60px; }
+
+  .bar { position: sticky; top: 0; z-index: 5; background: #fff; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+         padding: 8px 4px; border-bottom: 1px solid #ddd; font-size: 14px; }
+  .bar .spacer { flex: 1; }
+  button { font: inherit; font-size: 14px; padding: 6px 12px; cursor: pointer; border: 1px solid #bbb; background: #fff; border-radius: 6px; }
+  button:hover { background: #f3f3f3; }
+  button.primary { background: #e04b4b; color: #fff; border-color: #e04b4b; font-weight: bold; }
+  button.primary:hover { background: #c93d3d; }
+  button.small { font-size: 12px; padding: 3px 8px; }
+  button.icon { border: none; background: none; color: #999; font-size: 16px; padding: 2px 6px; }
+  button.icon:hover { color: #e04b4b; background: none; }
+  input { font: inherit; font-size: 14px; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; background: #fff; }
+  input:focus { outline: 2px solid #4a90e2; border-color: #4a90e2; }
+  .status { font-size: 12px; color: #666; }
+  .summary { font-weight: bold; }
+
+  .products { display: flex; flex-direction: column; gap: 10px; padding: 10px 4px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; background: #fafafa; }
+  .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .head .no { font-weight: bold; color: #888; width: 22px; }
+  .head .code { width: 150px; font-weight: bold; }
+  .head .pname { font-size: 13px; color: #444; }
+  .head .ptotal { font-size: 13px; color: #666; }
+  .head .del { margin-left: auto; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+  .badge.ok { background: #e3f4e6; color: #22753a; }
+  .badge.ts { background: #eef2f8; color: #49617f; }
+  .badge.ng { background: #fdecea; color: #b3261e; }
+
+  table.rows { margin: 8px 0 0 32px; border-collapse: collapse; }
+  table.rows th { font-size: 12px; color: #777; font-weight: normal; text-align: left; padding: 0 10px 3px 0; white-space: nowrap; }
+  table.rows th.r, table.rows td.r { text-align: right; }
+  table.rows td { padding: 3px 10px 3px 0; font-size: 14px; vertical-align: middle; }
+  td.opt { min-width: 160px; }
+  td.sku { font-family: Consolas, "Courier New", monospace; font-size: 13px; color: #555; white-space: nowrap; }
+  td.stock { font-variant-numeric: tabular-nums; font-weight: bold; min-width: 56px; }
+  td.stock.zero { color: #bbb; font-weight: normal; }
+  input.qty { width: 80px; text-align: right; font-weight: bold; }
+  input.qty.has { background: #fff8d6; border-color: #e8c66a; }
+  input.qty.over { background: #fdecea; border-color: #e3867c; color: #b3261e; }
+  input.mcode { width: 150px; font-family: Consolas, "Courier New", monospace; font-size: 13px; }
+  tr.tsonly td.opt { color: #777; }
+  .note { font-size: 11px; color: #b3261e; margin-left: 6px; white-space: nowrap; }
+  .note.muted { color: #999; }
+  tr.sep td { padding-top: 8px; font-size: 12px; color: #999; }
+  .addrow { margin: 6px 0 0 32px; }
+  .empty { padding: 30px 10px; color: #888; font-size: 14px; }
+  .hint { font-size: 12px; color: #999; padding: 0 4px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="summary" id="summary"></span>
+  <span class="spacer"></span>
+  <span class="status" id="status"></span>
+  <button class="primary" id="btnCsv">⬇ 在庫下げCSV</button>
+  <button id="btnClear">🗑️ 全部クリア</button>
+</div>
+<div class="hint" id="hint">品番を入れてEnter → 選択肢が並びます。数量を入れてTabで次の数量へ（最後の数量でTabを押すと次の商品）。入力はその日のうちならこのブラウザに残ります。</div>
+<div class="products" id="products"></div>
+
+<script>
+const VM = __VAR_MAP__;                 // 楽天：{品番: {a: 項目名, v: [[値..]..], s: [SKU番号 | [連携用, 管理番号]..]}}
+const TSD = __TS_DATA__;                // テンポスター：{ts: {商品コード: [在庫, 基本コード, 属性1, 属性2]}, names: {基本コード: 商品名}, latest}
+const STATUS = __STATUS__;
+const TODAY = __TODAY__;
+const TS = TSD.ts || {}, NAMES = TSD.names || {};
+const HAS_TS = Object.keys(TS).length > 0;
+const SAVE_KEY = "zaiko_sage_autosave_v1";
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = n => Number(n || 0).toLocaleString("ja-JP");
+
+// テンポスター：基本コード → その商品コードの一覧
+const TS_BY_BASE = {};
+Object.keys(TS).forEach(c => { const b = TS[c][1]; if (b) (TS_BY_BASE[b] = TS_BY_BASE[b] || []).push(c); });
+Object.values(TS_BY_BASE).forEach(a => a.sort());
+
+let state = { products: [] };
+
+// ---------------- 品番 → 行 ----------------
+function findKey(map, code) {
+  if (!code) return null;
+  if (map[code]) return code;
+  const lc = code.toLowerCase(), uc = code.toUpperCase();
+  if (map[lc]) return lc;
+  if (map[uc]) return uc;
+  return null;
+}
+function pickSku(sid) {
+  const c = (Array.isArray(sid) ? sid : [sid]).filter(Boolean);
+  return c.find(x => TS[x]) || c[0] || "";
+}
+// 品番から行を作る：楽天の選択肢（楽天の並び）→ 楽天に無いテンポスターのSKUを後ろに
+function buildRows(code) {
+  const rows = [];
+  let src = "none";
+  const rk = findKey(VM, code);
+  const used = new Set();
+  if (rk) {
+    src = "r";
+    const it = VM[rk], axes = it.a || [], vs = it.v || [], ss = it.s || [];
+    vs.forEach((vals, i) => {
+      const sku = pickSku(ss[i]);
+      if (sku) used.add(sku);
+      rows.push({ k: "r" + i, opt: vals.filter(x => x).join(" / ") || "（選択肢なし）", sku, qty: "", t: "r" });
+    });
+    if (!vs.length) {
+      const sku = pickSku(ss[0]);
+      rows.push({ k: "r0", opt: "（選択肢なし）", sku, qty: "", t: "r" });
+      if (sku) used.add(sku);
+    }
+  }
+  const tk = findKey(TS_BY_BASE, code);
+  if (tk) {
+    if (src === "none") src = "t";
+    TS_BY_BASE[tk].forEach(c => {
+      if (used.has(c)) return;
+      const t = TS[c];
+      rows.push({ k: "t" + c, opt: [t[2], t[3]].filter(x => x).join(" / ") || "（属性なし）", sku: c, qty: "", t: "t" });
+    });
+  }
+  const first = rows.find(r => r.sku && TS[r.sku]);
+  return { rows, src, base: tk || (first ? TS[first.sku][1] : "") };
+}
+
+// ---------------- 保存（その日のうちだけ復元） ----------------
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ date: TODAY, products: state.products })); } catch (e) {}
+}
+function load() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
+    if (v && v.date === TODAY && Array.isArray(v.products)) state.products = v.products;
+  } catch (e) {}
+}
+
+// ---------------- 描画 ----------------
+function qtyNum(r) { const n = parseInt(r.qty, 10); return n > 0 ? n : 0; }
+function stockOf(sku) { return sku && TS[sku] ? TS[sku][0] : null; }
+
+function rowHtml(p, pi, r, ri) {
+  const st = stockOf(r.sku), q = qtyNum(r);
+  const over = q > 0 && st !== null && q > st;
+  let note = "";
+  if (!r.sku) note = `<span class="note">商品コードが分かりません</span>`;
+  else if (HAS_TS && !TS[r.sku]) note = `<span class="note">テンポスターに無い商品コード</span>`;
+  const skuCell = r.t === "m"
+    ? `<input class="mcode" data-p="${pi}" data-r="${ri}" value="${esc(r.sku)}" placeholder="商品コード">`
+    : esc(r.sku || "—");
+  return `<tr class="${r.t === "t" ? "tsonly" : ""}">
+    <td class="opt">${esc(r.opt)}</td>
+    <td class="sku">${skuCell}${note}</td>
+    <td class="r stock ${st === 0 ? "zero" : ""}">${st === null ? "—" : fmt(st)}</td>
+    <td class="r"><input class="qty ${q ? "has" : ""} ${over ? "over" : ""}" data-p="${pi}" data-r="${ri}" inputmode="numeric" value="${esc(r.qty)}" placeholder="0"
+         title="${over ? "テンポスターの在庫より多く下げようとしています" : ""}"></td>
+    <td>${r.t === "m" ? `<button class="icon" data-act="delrow" data-p="${pi}" data-r="${ri}" title="この行を消す">✕</button>` : ""}</td>
+  </tr>`;
+}
+function cardHtml(p, pi) {
+  const total = p.rows.reduce((a, r) => a + qtyNum(r), 0);
+  const name = NAMES[p.base] || "";
+  const badge = !p.code ? "" : p.src === "r" ? `<span class="badge ok">楽天の選択肢</span>`
+    : p.src === "t" ? `<span class="badge ts">楽天に無し：テンポスターの属性で表示</span>`
+    : `<span class="badge ng">見つかりません</span>`;
+  let body = "";
+  if (p.rows.length) {
+    let tsHead = false;
+    body = `<table class="rows"><tr><th>選択肢</th><th>商品コード</th><th class="r">テンポスター在庫</th><th class="r">下げる数量</th><th></th></tr>` +
+      p.rows.map((r, ri) => {
+        let sep = "";
+        if (r.t === "t" && !tsHead && p.src === "r") { tsHead = true; sep = `<tr class="sep"><td colspan="5">楽天の選択肢に無いテンポスターのSKU</td></tr>`; }
+        return sep + rowHtml(p, pi, r, ri);
+      }).join("") + `</table>`;
+  } else if (p.code) {
+    body = `<div class="empty" style="padding:8px 0 0 32px">楽天にもテンポスターにも、この品番が見つかりません。下の「＋ 行を追加」で商品コードを直接入れられます。</div>`;
+  }
+  return `<div class="card" data-p="${pi}">
+    <div class="head">
+      <span class="no">${pi + 1}</span>
+      <input class="code" data-p="${pi}" value="${esc(p.code)}" placeholder="品番">
+      ${badge}
+      <span class="pname">${esc(name)}</span>
+      ${total ? `<span class="ptotal">計 <b>${fmt(total)}</b> 個</span>` : ""}
+      ${p.code ? `<button class="small del" data-act="delprod" data-p="${pi}">この商品を削除</button>` : ""}
+    </div>
+    ${body}
+    ${p.code ? `<div class="addrow"><button class="small" data-act="addrow" data-p="${pi}">＋ 行を追加（商品コードを直接入れる）</button></div>` : ""}
+  </div>`;
+}
+function renderAll() {
+  if (!state.products.length || state.products[state.products.length - 1].code) state.products.push({ code: "", rows: [], src: "none", base: "" });
+  $("products").innerHTML = state.products.map(cardHtml).join("");
+  renderBar();
+}
+function renderCard(pi) {
+  const el = document.querySelector(`.card[data-p="${pi}"]`);
+  if (!el) return renderAll();
+  const tmp = document.createElement("div");
+  tmp.innerHTML = cardHtml(state.products[pi], pi);
+  el.replaceWith(tmp.firstElementChild);
+  renderBar();
+}
+function renderBar() {
+  let skus = 0, total = 0, prods = 0;
+  state.products.forEach(p => {
+    let any = false;
+    p.rows.forEach(r => { const q = qtyNum(r); if (q) { skus++; total += q; any = true; } });
+    if (any) prods++;
+  });
+  $("summary").textContent = total ? `${prods}商品・${skus}SKU・合計 ${fmt(total)} 個を下げる` : "まだ数量が入っていません";
+  $("status").textContent = [STATUS, HAS_TS ? `テンポスター在庫 ${TSD.latest || ""} 時点` : "テンポスター在庫データなし"].join("　／　");
+}
+
+// ---------------- 入力 ----------------
+function setCode(pi, code) {
+  const p = state.products[pi];
+  code = String(code || "").trim();
+  if (code === p.code) return;
+  const keepManual = p.rows.filter(r => r.t === "m");
+  p.code = code;
+  if (!code) { p.rows = []; p.src = "none"; p.base = ""; }
+  else { const b = buildRows(code); p.rows = b.rows.concat(keepManual); p.src = b.src; p.base = b.base; }
+  save();
+  renderAll();
+}
+function focusFirstQty(pi) {
+  const q = document.querySelector(`.card[data-p="${pi}"] input.qty`);
+  if (q) { q.focus(); q.select(); }
+}
+function focusNewCode() {
+  const all = document.querySelectorAll("input.code");
+  const last = all[all.length - 1];
+  if (last) last.focus();
+}
+
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (el.classList.contains("code")) setCode(+el.dataset.p, el.value);
+  if (el.classList.contains("mcode")) {
+    const r = state.products[+el.dataset.p].rows[+el.dataset.r];
+    r.sku = el.value.trim();
+    const t = TS[r.sku];
+    r.opt = t ? ([t[2], t[3]].filter(x => x).join(" / ") || "（属性なし）") + "（手入力）" : "（手入力）";
+    save(); renderCard(+el.dataset.p);
+  }
+});
+document.addEventListener("input", e => {
+  const el = e.target;
+  if (!el.classList.contains("qty")) return;
+  const v = el.value.replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, "");
+  if (v !== el.value) el.value = v;
+  const pi = +el.dataset.p, r = state.products[pi].rows[+el.dataset.r];
+  r.qty = v;
+  const st = stockOf(r.sku), q = qtyNum(r);
+  el.classList.toggle("has", q > 0);
+  el.classList.toggle("over", q > 0 && st !== null && q > st);
+  el.title = el.classList.contains("over") ? "テンポスターの在庫より多く下げようとしています" : "";
+  const tot = state.products[pi].rows.reduce((a, x) => a + qtyNum(x), 0);
+  const head = document.querySelector(`.card[data-p="${pi}"] .head`);
+  let pt = head.querySelector(".ptotal");
+  if (tot && !pt) { pt = document.createElement("span"); pt.className = "ptotal"; head.insertBefore(pt, head.querySelector(".del")); }
+  if (pt) { if (tot) pt.innerHTML = `計 <b>${fmt(tot)}</b> 個`; else pt.remove(); }
+  save(); renderBar();
+});
+document.addEventListener("keydown", e => {
+  const el = e.target;
+  if (e.isComposing) return;
+  if (el.classList.contains("code") && e.key === "Enter") {
+    e.preventDefault();
+    const pi = +el.dataset.p;
+    setCode(pi, el.value);
+    setTimeout(() => focusFirstQty(pi), 0);
+    return;
+  }
+  if (el.classList.contains("mcode") && e.key === "Enter") { e.preventDefault(); el.blur(); return; }
+  if (el.classList.contains("qty") && (e.key === "Tab" || e.key === "Enter")) {
+    e.preventDefault();
+    const all = Array.from(document.querySelectorAll("input.qty"));
+    const i = all.indexOf(el), j = e.shiftKey ? i - 1 : i + 1;
+    if (j >= 0 && j < all.length) { all[j].focus(); all[j].select(); }
+    else if (!e.shiftKey) focusNewCode();   // 最後の数量なら次の商品の品番へ
+  }
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const pi = +b.dataset.p, p = state.products[pi];
+  if (b.dataset.act === "delprod") {
+    if (p.rows.some(r => qtyNum(r)) && !confirm(`品番「${p.code}」を削除しますか？（入力した数量も消えます）`)) return;
+    state.products.splice(pi, 1); save(); renderAll();
+  }
+  if (b.dataset.act === "addrow") {
+    p.rows.push({ k: "m" + Date.now(), opt: "（手入力）", sku: "", qty: "", t: "m" });
+    save(); renderCard(pi);
+    const ins = document.querySelectorAll(`.card[data-p="${pi}"] input.mcode`);
+    if (ins.length) ins[ins.length - 1].focus();
+  }
+  if (b.dataset.act === "delrow") { p.rows.splice(+b.dataset.r, 1); save(); renderCard(pi); }
+});
+$("btnClear").onclick = () => {
+  if (state.products.some(p => p.code) && !confirm("入力した内容をすべて消しますか？")) return;
+  state.products = []; save(); renderAll(); focusNewCode();
+};
+
+// ---------------- 在庫下げCSV（テンポスター用：商品コード,想定在庫数＝−数量。Shift-JIS） ----------------
+function loadScript(src) {
+  return new Promise((ok, ng) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = ng; document.head.appendChild(s); });
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+const csvCell = v => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+$("btnCsv").onclick = async () => {
+  const items = [];
+  state.products.forEach(p => p.rows.forEach(r => { if (qtyNum(r)) items.push({ p, r }); }));
+  if (!items.length) { alert("数量が入力された行がありません。"); return; }
+  const bad = items.filter(x => !x.r.sku || (HAS_TS && !TS[x.r.sku]));
+  const ok = items.filter(x => !bad.includes(x));
+  const over = ok.filter(x => { const st = stockOf(x.r.sku); return st !== null && qtyNum(x.r) > st; });
+  if (bad.length) {
+    alert("以下の行はテンポスターの商品コードが分からないため、CSVから除きます。\n\n" +
+      bad.slice(0, 20).map(x => `${x.p.code}　${x.r.opt}　${x.r.sku || "（商品コードなし）"}`).join("\n") +
+      (bad.length > 20 ? `\n...他 ${bad.length - 20} 件` : ""));
+  }
+  if (!ok.length) return;
+  if (over.length && !confirm("テンポスターの在庫より多く下げる行があります（下げた後の在庫がマイナスになります）。\n\n" +
+      over.slice(0, 15).map(x => `${x.r.sku}　在庫 ${stockOf(x.r.sku)} → 下げる数量 ${qtyNum(x.r)}`).join("\n") +
+      (over.length > 15 ? `\n...他 ${over.length - 15} 件` : "") + "\n\nこのままCSVを作りますか？")) return;
+  const byCode = new Map();   // 同じ商品コードが複数の行にある場合は合算
+  ok.forEach(x => byCode.set(x.r.sku, (byCode.get(x.r.sku) || 0) + qtyNum(x.r)));
+  const text = "商品コード,想定在庫数\n" + [...byCode].map(([c, q]) => `${csvCell(c)},-${q}`).join("\n");
+  let blob;
+  try {
+    await loadScript("https://cdn.jsdelivr.net/npm/encoding-japanese@2.2.0/encoding.min.js");
+    const sjis = Encoding.convert(Encoding.stringToCode(text), { to: "SJIS", from: "UNICODE" });
+    blob = new Blob([new Uint8Array(sjis)], { type: "text/csv" });
+  } catch (e) {
+    // ライブラリを読み込めない場合：見出しだけShift-JISのバイト列を直接書き、商品コード（英数字）はそのまま書く
+    if (/[^\x00-\x7F]/.test(text.split("\n").slice(1).join("\n"))) {
+      alert("Shift-JIS変換の準備ができなかったため、UTF-8（BOM付き）で出力します。"); blob = new Blob(["﻿" + text], { type: "text/csv" });
+    } else {
+      const head = [0x8f,0xa4,0x95,0x69,0x83,0x52,0x81,0x5b,0x83,0x68,0x2c,0x91,0x7a,0x92,0xe8,0x8d,0xdd,0x8c,0xc9,0x90,0x94];
+      const rest = new TextEncoder().encode("\n" + text.split("\n").slice(1).join("\n"));
+      blob = new Blob([new Uint8Array(head), rest], { type: "text/csv" });
+    }
+  }
+  downloadBlob(blob, `在庫下げ_手入力_${TODAY.replace(/-/g, "")}.csv`);
+};
+
+load();
+// 楽天データが新しくなった・取得が終わった場合に備えて、数量を残したまま選択肢を作り直す
+state.products.forEach(p => {
+  if (!p.code) return;
+  const old = new Map(p.rows.filter(r => r.t !== "m").map(r => [r.sku || r.k, r.qty]));
+  const b = buildRows(p.code);
+  p.rows = b.rows.map(r => Object.assign(r, { qty: old.get(r.sku || r.k) || "" })).concat(p.rows.filter(r => r.t === "m"));
+  p.src = b.src; p.base = b.base;
+});
+renderAll();
+</script>
+</body></html>

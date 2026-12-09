@@ -28,7 +28,7 @@ SEARCH_WAIT = 0.4          # 1回ごとの待ち秒数（楽天のレート制�
 CACHE_DAYS = 7             # 選択肢データを持っておく日数（過ぎたら裏で取り直す）
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HTML_PATH = os.path.join(_BASE_DIR, "nefuda_label.html")
-CACHE_VERSION = 2          # 保存データの形式（選択肢を項目別に持つ）
+CACHE_VERSION = 3          # 保存データの形式（選択肢を項目別に持つ＋各バリエーションのSKU番号）
 CACHE_PATH = os.path.join(_BASE_DIR, "nefuda_variations_cache.json")  # 取得結果の保存先（.gitignore対象）
 
 # 旧エクセル「ブランド・カテゴリ変換表」のカテゴリ
@@ -56,7 +56,9 @@ def build_variation_parts(item: dict):
     """
     商品1件の情報から、ブロック表示用に選択肢を項目別に分けて返す。
       {"a": ["サイズ", "カラー"],              # 項目名（ブロック名）
-       "v": [["普通サイズ", "A"], ...]}         # 楽天ページの並び順のバリエーション
+       "v": [["普通サイズ", "A"], ...],         # 楽天ページの並び順のバリエーション
+       "s": ["7987662X11Y13", ...]}             # 各バリエーションのSKU番号（在庫下げCSV用。vと同じ並び）
+    SKU番号はシステム連携用SKU番号（テンポスターの商品コード）。SKU管理番号と違う場合は [連携用, 管理番号] の2つを持つ。
     ONESIZE などの省く値は "" にし、全部が "" の項目はブロックごと消す。
     """
     selectors = item.get("variantSelectors") or []
@@ -77,7 +79,7 @@ def build_variation_parts(item: dict):
         axes = [(k, str(k), {}) for k in keys]
 
     rows = []
-    for idx, (_sku, v) in enumerate(variants.items()):
+    for idx, (sku_key, v) in enumerate(variants.items()):
         sv = (v or {}).get("selectorValues") or {}
         vals, sort_key = [], []
         for key, _name, pos in axes:
@@ -85,8 +87,12 @@ def build_variation_parts(item: dict):
             sort_key.append(pos.get(val, 9999) if val is not None else 9999)
             val = "" if val is None else str(val).strip()
             vals.append("" if val.upper() in DROP_VALUES else val)
-        rows.append((tuple(sort_key), idx, vals))
-    rows.sort()
+        vv0 = v or {}
+        m = str(vv0.get("merchantDefinedSkuId") or vv0.get("merchantDefinedSKUId") or "").strip()   # システム連携用SKU番号
+        k = str(vv0.get("skuManageNumber") or sku_key or "").strip()  # SKU管理番号
+        sid = [m, k] if (m and k and m != k) else (m or k)
+        rows.append((tuple(sort_key), idx, vals, sid))
+    rows.sort(key=lambda r: (r[0], r[1]))
 
     # 全バリエーションで空の項目（ONESIZEだけ等）は落とす
     keep = [i for i in range(len(axes)) if any(r[2][i] for r in rows)]
@@ -100,14 +106,15 @@ def build_variation_parts(item: dict):
         else:
             seen[n] = 1
 
-    out, dup = [], set()
-    for _, _, vals in rows:
+    out, sids, dup = [], [], set()
+    for _, _, vals, sid in rows:
         vv = [vals[i] for i in keep]
         t = tuple(vv)
         if t not in dup:
             dup.add(t)
             out.append(vv)
-    return {"a": names, "v": out}
+            sids.append(sid)
+    return {"a": names, "v": out, "s": sids}
 
 
 def _error_detail(resp) -> str:
@@ -173,9 +180,12 @@ def _load_cache_file():
     try:
         with open(CACHE_PATH, "r", encoding="utf-8") as f:
             saved = json.load(f)
-        if saved.get("version") != CACHE_VERSION:
-            return None, None  # 古い形式は使わない（自動で取り直す）
-        return saved["data"], datetime.fromisoformat(saved["fetched_at"])
+        if saved.get("version") == CACHE_VERSION:
+            return saved["data"], datetime.fromisoformat(saved["fetched_at"])
+        if saved.get("version") == 2:
+            # 1つ前の形式（SKU番号なし）は、取り直しが終わるまで値札シール用に使う（取得日を古くして自動で取り直させる）
+            return saved["data"], datetime(2000, 1, 1, tzinfo=JST)
+        return None, None  # それより古い形式は使わない
     except Exception:  # noqa: BLE001
         return None, None
 
@@ -249,17 +259,26 @@ def build_html(var_map, status_text) -> str:
     )
 
 
-def render_nefuda_tab(auth_header_func):
-    if not os.path.exists(HTML_PATH):
-        st.error("『nefuda_label.html』が見つかりません。app.py と同じフォルダに置いてください。")
-        return
+def _strip_sku(var_map):
+    """値札シール用：SKU番号（"s"）を除いた軽いデータ。同じ取得結果には同じものを使い回す。"""
+    store = _store()
+    cache = store.get("_nos")
+    if cache and cache[0] is var_map:
+        return cache[1]
+    out = None if var_map is None else {k: {"a": v.get("a", []), "v": v.get("v", [])} for k, v in var_map.items()}
+    store["_nos"] = (var_map, out)
+    return out
 
+
+def _rakuten_tab(auth_header_func, key, make_html, height, need_sku=False):
+    """楽天データを使うタブの共通部分：裏での取得・状態表示・画面の埋め込み。
+    make_html(var_map, status_text) で画面のHTMLを作る。need_sku=True のときはSKU番号が入ったデータが必要。"""
     auth = auth_header_func()
     if auth is None:
         st.error("楽天APIの認証情報（[rakuten] service_secret / license_key）が設定されていません。")
         return
 
-    # 値札タブの中だけを再実行する（アプリ全体を読み直さない）
+    # このタブの中だけを再実行する（アプリ全体を読み直さない）
     store = _ensure_fetch(auth)
     run_every = 2 if store["fetching"] else None
 
@@ -270,15 +289,20 @@ def render_nefuda_tab(auth_header_func):
             st.rerun()  # 取得が終わったら1回だけ全体を再実行して、定期更新を止める
         c1, c2 = st.columns([1, 5])
         with c1:
-            if st.button("🔄 楽天データを更新", key="nefuda_refresh", disabled=s["fetching"]):
+            if st.button("🔄 楽天データを更新", key=f"{key}_refresh", disabled=s["fetching"]):
                 s["error"] = None
                 _ensure_fetch(auth, force=True)
                 st.rerun()  # 取得の進み具合を見るため、アプリ全体を1回だけ再実行
+        # SKU番号を持っていない古い形式のデータか
+        has_sku = bool(s["data"]) and any("s" in v for v in list(s["data"].values())[:50])
         with c2:
             if s["fetching"]:
                 done, total = s["progress"]
                 prog = f"{done:,} / {total:,}件" if total else f"{done:,}件"
-                old = "（前回のデータで入力できます）" if s["data"] else "（取得が終わるまで2段目は手入力になります）"
+                if need_sku and not has_sku:
+                    old = "（取得が終わるまでは、テンポスターの在庫データから選択肢を出します）"
+                else:
+                    old = "（前回のデータで入力できます）" if s["data"] else "（取得が終わるまで2段目は手入力になります）"
                 st.info(f"楽天から全商品の選択肢を取得中です… {prog}　数分かかります{old}")
             elif s["error"]:
                 st.error(f"楽天データの取得に失敗しました。{s['error']}")
@@ -289,13 +313,50 @@ def render_nefuda_tab(auth_header_func):
                     "新商品が出ないときは「楽天データを更新」を押してください（数分かかります）。"
                 )
 
-        if s["data"] is None and s["fetching"]:
+        data = s["data"]
+        if need_sku and data is not None and not has_sku:
+            data = None   # SKU番号の無いデータでは在庫下げCSVを作れない
+        if data is None and s["fetching"]:
             status = "楽天データ取得中…"
-        elif s["data"] is None:
-            status = "楽天データなし（2段目は手入力）"
+        elif data is None:
+            status = "楽天データなし"
         else:
-            status = f"楽天データ {len(s['data']):,}商品"
+            status = f"楽天データ {len(data):,}商品"
 
-        components.html(build_html(s["data"], status), height=1500, scrolling=True)
+        components.html(make_html(data if need_sku else _strip_sku(data), status), height=height, scrolling=True)
 
     _body()
+
+
+def render_nefuda_tab(auth_header_func):
+    if not os.path.exists(HTML_PATH):
+        st.error("『nefuda_label.html』が見つかりません。app.py と同じフォルダに置いてください。")
+        return
+    _rakuten_tab(auth_header_func, "nefuda", build_html, 1500)
+
+
+# --------------------------------------------------------------
+# 在庫下げCSV作成タブ（品番→楽天の選択肢→数量→テンポスター用の在庫下げCSV）
+# --------------------------------------------------------------
+SAGE_HTML_PATH = os.path.join(_BASE_DIR, "zaiko_sage.html")
+
+
+def render_stockdown_tab(auth_header_func, ts_payload_json: str):
+    """ts_payload_json: {"ts": {商品コード: [現在庫, 商品基本コード, 属性1名, 属性2名]}, "names": {商品基本コード: 商品名}, "latest": "YYYY-MM-DD"}"""
+    if not os.path.exists(SAGE_HTML_PATH):
+        st.error("『zaiko_sage.html』が見つかりません。app.py と同じフォルダに置いてください。")
+        return
+
+    def _make(var_map, status):
+        with open(SAGE_HTML_PATH, "r", encoding="utf-8") as f:
+            page = f.read()
+        def js(v):
+            return json.dumps(v, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+        return (
+            page.replace("__VAR_MAP__", js(var_map or {}))
+            .replace("__TS_DATA__", ts_payload_json.replace("</", "<\\/"))
+            .replace("__STATUS__", js(status))
+            .replace("__TODAY__", js(datetime.now(JST).strftime("%Y-%m-%d")))
+        )
+
+    _rakuten_tab(auth_header_func, "sage", _make, 1500, need_sku=True)

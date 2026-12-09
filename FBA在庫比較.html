@@ -316,7 +316,7 @@
       <input type="file" id="carryInput" accept=".csv,text/csv" hidden>
       <button class="btn" id="importCsv">⬆ CSVインポート（引き継ぎ）</button>
       <span class="muted" id="carryStatus"></span>
-      <button class="btn strong" id="stockDownCsv">⬇ 在庫を下げるCSV</button>
+      <button class="btn strong" id="stockDownCsv" title="納品数が入力された全件（全グループ）の在庫下げCSVを作ります">⬇ 在庫下げCSV（一括）</button>
     </div>
   </div>
 
@@ -1029,6 +1029,7 @@
       return `<div class="gchip ${active ? "active" : ""}" style="--gc:${color}">` +
         `<span class="gdot"></span>` +
         `<span class="gname" data-gf="${esc(key)}" title="クリックでこのグループだけ表示／解除">${esc(label)} <span class="muted">（${fmt(count(key))}件・${fmt(qsum(key))}点）</span>${active ? " ✓ 表示中" : ""}</span>` +
+        `<button class="gprint" data-sd="${esc(key)}" title="このグループの納品数だけで、テンポスター用の在庫下げCSVを作ります">⬇ 在庫下げCSV</button>` +
         `<button class="gprint" data-print="${esc(key)}">🖨 ピッキングリスト</button>` +
         `<button class="gdl" data-dl="${esc(key)}">⬇ Amazon納品ファイル</button>` +
         (deletable ? `<button class="gdel" data-gdel="${esc(key)}" title="グループを削除">削除</button>` : `<span class="gdel-space"></span>`) +
@@ -1063,6 +1064,8 @@
       S.groupFilter = (k === "__all__" || S.groupFilter === k) ? null : k;
       S.page = 0; renderGroupPanel(); renderTable(); return;
     }
+    const sd = e.target.closest("[data-sd]");
+    if (sd) { stockDownCsv(sd.dataset.sd); return; }
     const dl = e.target.closest("[data-dl]");
     if (dl) { downloadAmazonFile(dl.dataset.dl); return; }
     const pr = e.target.closest("[data-print]");
@@ -1137,9 +1140,15 @@
   });
 
   // ---------- 在庫を下げるCSV（テンポスター用：商品コード,想定在庫数＝−納品数。Shift-JIS） ----------
-  $("stockDownCsv").addEventListener("click", async () => {
-    const rows = S.data.all.filter(r => qtyOf(r));
-    if (!rows.length) { alert("納品数が入力された行がありません。先に「納品数」欄に数値を入力してください。"); return; }
+  // groupKey：省略＝一括（全件）、"__none__"＝未グループ、それ以外＝そのグループだけ
+  async function stockDownCsv(groupKey) {
+    const label = groupKey === undefined ? "" : groupKey === "__none__" ? "未グループ" : groupKey;
+    const rows = S.data.all.filter(r => qtyOf(r) &&
+      (groupKey === undefined || (groupKey === "__none__" ? !S.group[r.asku] : S.group[r.asku] === groupKey)));
+    if (!rows.length) {
+      alert(label ? `「${label}」に納品数が入力された行がありません。` : "納品数が入力された行がありません。先に「納品数」欄に数値を入力してください。");
+      return;
+    }
     const unknown = rows.filter(r => !r.matched);
     const byCode = new Map();   // 同じ商品コードに複数のAmazon SKUが紐づく場合は合算
     rows.filter(r => r.matched).forEach(r => byCode.set(r.code, (byCode.get(r.code) || 0) + qtyOf(r)));
@@ -1164,8 +1173,10 @@
         blob = new Blob([new Uint8Array(head), rest], { type: "text/csv" });
       }
     }
-    downloadBlob(blob, `在庫下げ_Amazon_${today()}.csv`);
-  });
+    const safe = label.replace(/[\\/:*?"<>|]/g, "_");
+    downloadBlob(blob, label ? `在庫下げ_Amazon_${safe}_${today()}.csv` : `在庫下げ_Amazon_${today()}.csv`);
+  }
+  $("stockDownCsv").addEventListener("click", () => stockDownCsv());
 
   // ---------- ピッキングリスト印刷（旧「FBA業務支援アプリ」と同じ列・並び順。グループごと） ----------
   // 列：SKU（Amazon SKU）／商品名（Amazon側の商品名）／ASIN／FNSKU／数量／タイプ1・タイプ2（テンポスターの属性1名・属性2名）

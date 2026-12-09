@@ -27,7 +27,7 @@ import gspread
 from google.oauth2.service_account import Credentials as GoogleCredentials
 
 # 追加（値札シール作成タブ）
-from nefuda_label import render_nefuda_tab
+from nefuda_label import render_nefuda_tab, render_stockdown_tab
 
 
 # ==========================
@@ -1108,6 +1108,46 @@ def build_fba_compare_payload(paths_with_mtime: tuple, latest_ymd: str, trend_st
     }
     # 商品名などに "</script>" が含まれても壊れないようにする
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+@st.cache_data(show_spinner=False)
+def build_stockdown_payload(paths_with_mtime: tuple, latest_ymd: str) -> str:
+    """在庫下げCSV作成タブに渡すテンポスターのデータ（JSON文字列）。
+    {"ts": {商品コード: [現在庫, 商品基本コード, 属性1名, 属性2名]}, "names": {商品基本コード: 商品名}, "latest": "YYYY-MM-DD"}"""
+    paths = [p for p, _ in paths_with_mtime]
+    stock_map = get_tempostar_stock_map(paths)
+    snap = get_all_sku_snapshot(paths)
+
+    def _s(v):
+        return "" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v).strip()
+
+    ts, names = {}, {}
+    if not snap.empty:
+        cols = [c for c in ("商品コード", "商品基本コード", "商品名", "属性1名", "属性2名") if c in snap.columns]
+        for r in snap[cols].to_dict("records"):
+            code = _s(r.get("商品コード"))
+            if not code:
+                continue
+            base = _s(r.get("商品基本コード"))
+            ts[code] = [int(stock_map.get(code, 0)), base, _s(r.get("属性1名")), _s(r.get("属性2名"))]
+            if base and base not in names:
+                names[base] = _s(r.get("商品名"))
+    for code, v in stock_map.items():
+        if code and code not in ts:
+            ts[code] = [int(v), "", "", ""]
+    latest = f"{latest_ymd[:4]}-{latest_ymd[4:6]}-{latest_ymd[6:]}" if latest_ymd else ""
+    return json.dumps({"ts": ts, "names": names, "latest": latest}, ensure_ascii=False, separators=(",", ":"))
+
+
+def render_stockdown_csv_tab(file_infos):
+    """在庫下げCSV作成タブ：品番を入れると楽天の選択肢が並び、数量を入れてテンポスター用の在庫下げCSVを作る。"""
+    if file_infos:
+        paths_with_mtime = tuple((fi["path"], os.path.getmtime(fi["path"])) for fi in file_infos)
+        latest_ymd = max(fi["date"] for fi in file_infos).strftime("%Y%m%d")
+        payload = build_stockdown_payload(paths_with_mtime, latest_ymd)
+    else:
+        payload = json.dumps({"ts": {}, "names": {}, "latest": ""})
+    render_stockdown_tab(_rakuten_auth_header, payload)
 
 
 def _fba_generate_auto_print_html(df):
@@ -6035,8 +6075,8 @@ h1, h2, h3, h4,
 
     # ---------- タブ構成：大分類（テンポスター／ZOZO）→ 各機能タブ ----------
     _boot_step(92, "画面を組み立て中…")
-    tab_group_tempostar, tab_group_zozo, tab_group_amazon, tab_group_nefuda, tab_group_fetch = st.tabs(
-        ["🏬 テンポスター機能", "📦 ZOZO機能", "🛒 Amazon機能", "🏷️ 値札シール", "🌐 各モールCSV自動取得"]
+    tab_group_tempostar, tab_group_zozo, tab_group_amazon, tab_group_nefuda, tab_group_sage, tab_group_fetch = st.tabs(
+        ["🏬 テンポスター機能", "📦 ZOZO機能", "🛒 Amazon機能", "🏷️ 値札シール", "📉 在庫下げCSV作成", "🌐 各モールCSV自動取得"]
     )
 
     with tab_group_tempostar:
@@ -6080,6 +6120,10 @@ h1, h2, h3, h4,
     with tab_group_nefuda:
         with perf("値札シール"):
             render_nefuda_tab(_rakuten_auth_header)
+
+    with tab_group_sage:
+        with perf("在庫下げCSV作成"):
+            render_stockdown_csv_tab(file_infos)
 
     with tab_group_fetch:
         with perf("各モールCSV自動取得"):
