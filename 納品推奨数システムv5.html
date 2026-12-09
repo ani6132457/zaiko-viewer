@@ -1452,7 +1452,15 @@ function scApplyCustom() {
 
 // ── 売上（ZOZO 月別）タブ ──
 const MS = { cs: '' };
+// タブを切り替えても画面の大きさ（＝タブの位置）が変わらないよう、開いている間に表示した一番高い高さにそろえる
+function scLockModalHeight() {
+  const box = document.getElementById('stock-modal-box');
+  if (!box || !box.offsetHeight) return;
+  const cur = parseFloat(box.style.minHeight) || 0;
+  if (box.offsetHeight > cur) box.style.minHeight = box.offsetHeight + 'px';
+}
 function scSwitchTab(t) {
+  scLockModalHeight();
   document.querySelectorAll('#sc-tabs .sc-tab').forEach(b => b.classList.toggle('active', b.dataset.t === t));
   const box = document.getElementById('stock-modal-box');
   box.classList.toggle('tab-stock', t === 'stock');
@@ -1616,6 +1624,8 @@ function openStockModal(sku, label, row) {
   renderStockChart(sku, (sku && stockHistoryMap[sku]) || []);
   MS.cs = (row && row.cs_no) || '';
   document.getElementById('ms-body').innerHTML = '';
+  const mbox = document.getElementById('stock-modal-box');
+  if (mbox) mbox.style.minHeight = '';   // 高さそろえは商品ごとにやり直す
   // SKUマスターに無い商品は在庫推移が無いので、売上タブから開く
   scSwitchTab(sku ? 'stock' : 'sales');
   backdrop.style.display = 'flex';

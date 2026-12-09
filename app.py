@@ -4100,31 +4100,28 @@ def save_ui_state_to_url():
 
 
 def inject_restock_scroll_keeper():
-    """発注推奨一覧・売上個数一覧タブのスクロール位置を覚えておき、他のタブから戻ってきた時に書き戻す。
+    """すべてのタブで、スクロール位置を覚えておき、他のタブから戻ってきた時に書き戻す。
     Streamlitのタブは切り替えると中身が非表示になり、ページの高さが変わって位置がリセットされるため。
+    「選択中で見えているタブの組み合わせ」（例：ZOZO機能＞納品推奨数システム）ごとに位置を覚える。
     処理は親ページ（Streamlit本体）側に1回だけ組み込む（画面の再実行で消えないようにするため）。"""
     js = """
     <script>
     (function() {
       try {
         var win = window.parent, doc = win.document;
-        if (win.__zvTabScrollKeeper2) return;
-        win.__zvTabScrollKeeper2 = true;
+        if (win.__zvTabScrollKeeper3) return;
+        win.__zvTabScrollKeeper3 = true;
+        win.__zvTabScrollKeeper2 = true;   // 旧版（発注推奨一覧・売上個数一覧だけ）は組み込まない
         var code = '(' + function() {
-          var TARGETS = ["発注推奨一覧", "売上個数一覧"];   // このタブ名を含むタブを対象にする
-          var savedY = {}, wasVisible = {}, ignoreUntil = 0;
+          var savedY = {}, lastKey = null, ignoreUntil = 0;
 
-          function targetTab(name) {
-            var tabs = document.querySelectorAll('[role="tab"]');
+          // 今見えている画面の名前：選択中で表示されているタブの名前を、外側から順につなげたもの
+          function viewKey() {
+            var tabs = document.querySelectorAll('[role="tab"][aria-selected="true"]'), out = [];
             for (var i = 0; i < tabs.length; i++) {
-              if ((tabs[i].textContent || "").indexOf(name) >= 0) return tabs[i];
+              if (tabs[i].getClientRects().length > 0) out.push((tabs[i].textContent || "").trim());
             }
-            return null;
-          }
-          function isShown(name) {
-            // タブ自体が表示されていて（外側がテンポスター機能）、かつ選択中なら「表示中」
-            var t = targetTab(name);
-            return !!(t && t.getClientRects().length > 0 && t.getAttribute("aria-selected") === "true");
+            return out.join(" > ");
           }
           function scroller() {
             var cands = document.querySelectorAll('[data-testid="stMain"], [data-testid="stAppViewContainer"], section.main');
@@ -4143,22 +4140,20 @@ def inject_restock_scroll_keeper():
           }, true);
           window.addEventListener("scroll", function() {
             if (Date.now() < ignoreUntil) return;
-            TARGETS.forEach(function(name) {
-              if (wasVisible[name] && isShown(name)) savedY[name] = getY();
-            });
+            var k = viewKey();
+            if (k && k === lastKey) savedY[k] = getY();
           }, true);
 
           setInterval(function() {
-            TARGETS.forEach(function(name) {
-              var vis = isShown(name);
-              if (vis && !wasVisible[name] && savedY[name] != null) {
-                var y = savedY[name];
-                ignoreUntil = Date.now() + 1200;
-                // 中身が描画し直されて高さが確定するまで、何回か書き戻す
-                [0, 60, 150, 300, 600, 1000].forEach(function(t) { setTimeout(function() { setY(y); }, t); });
-              }
-              wasVisible[name] = vis;
-            });
+            var k = viewKey();
+            if (k === lastKey) return;
+            if (lastKey !== null && k && savedY[k] != null) {
+              var y = savedY[k];
+              ignoreUntil = Date.now() + 1200;
+              // 中身が描画し直されて高さが確定するまで、何回か書き戻す
+              [0, 60, 150, 300, 600, 1000].forEach(function(t) { setTimeout(function() { if (viewKey() === k) setY(y); }, t); });
+            }
+            lastKey = k;
           }, 150);
         } + ')();';
         var sc = doc.createElement("script");
