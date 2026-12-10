@@ -52,15 +52,33 @@
   .addrow { margin: 6px 0 0 32px; }
   .empty { padding: 30px 10px; color: #888; font-size: 14px; }
   .hint { font-size: 12px; color: #999; padding: 0 4px; }
+  select { font: inherit; font-size: 14px; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; background: #fff; }
+  .mode { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: bold; }
+  .mode select { font-weight: bold; }
+  .mode.m1 select { background: #fff3e0; border-color: #f0a04b; color: #a35200; }
+  .fill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #777; }
+  .fill input { width: 64px; text-align: right; font-size: 13px; padding: 3px 6px; }
+  .bulkpanel { margin: 8px 4px 0; padding: 10px 12px; border: 1px solid #cfd8e6; border-radius: 8px; background: #f5f8fc; }
+  .bulkpanel textarea { width: 100%; max-width: 520px; height: 140px; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; display: block; margin: 6px 0; }
+  .bulkmsg { font-size: 13px; margin-left: 8px; }
 </style>
 </head>
 <body>
 <div class="bar">
+  <label class="mode" id="modeBox" title="テンポスターの在庫CSVの「更新モード」。CSVの全行に入ります">更新モード
+    <select id="mode"><option value="2">2：追加（在庫を下げる）</option><option value="1">1：上書き（在庫数を置き換える）</option></select></label>
   <span class="summary" id="summary"></span>
   <span class="spacer"></span>
+  <span class="fill" title="全商品の全行に同じ数を入れます（入っている数も置き換えます）"><input id="fillAllVal" inputmode="numeric" placeholder="数"><button class="small" id="fillAll">全商品の全行に入れる</button></span>
+  <button id="btnBulk">📋 品番を一括登録</button>
   <span class="status" id="status"></span>
   <button class="primary" id="btnCsv">⬇ 在庫下げCSV</button>
   <button id="btnClear">🗑️ 全部クリア</button>
+</div>
+<div class="bulkpanel" id="bulkPanel" style="display:none">
+  <b>品番を一括登録</b>　<span class="hint">品番を1行に1つずつ貼り付けて「追加」を押してください（Excelの列をそのままコピーで大丈夫です）。</span>
+  <textarea id="bulkText" placeholder="7987662&#10;7990305&#10;7986449"></textarea>
+  <button class="primary" id="bulkAdd">追加</button> <button id="bulkClose">閉じる</button><span class="bulkmsg" id="bulkMsg"></span>
 </div>
 <div class="hint" id="hint">品番を入れてEnter → 選択肢が並びます。数量を入れてTabで次の数量へ（最後の数量でTabを押すと次の商品）。入力はその日のうちならこのブラウザに残ります。</div>
 <div class="products" id="products"></div>
@@ -82,7 +100,8 @@ const TS_BY_BASE = {};
 Object.keys(TS).forEach(c => { const b = TS[c][1]; if (b) (TS_BY_BASE[b] = TS_BY_BASE[b] || []).push(c); });
 Object.values(TS_BY_BASE).forEach(a => a.sort());
 
-let state = { products: [] };
+let state = { products: [], mode: "2" };   // mode：テンポスターの更新モード（"2"＝追加、"1"＝上書き）
+const isOver = () => state.mode === "1";
 
 // ---------------- 品番 → 行 ----------------
 function findKey(map, code) {
@@ -132,22 +151,25 @@ function buildRows(code) {
 
 // ---------------- 保存（その日のうちだけ復元） ----------------
 function save() {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ date: TODAY, products: state.products })); } catch (e) {}
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ date: TODAY, products: state.products, mode: state.mode })); } catch (e) {}
 }
 function load() {
   try {
     const v = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
-    if (v && v.date === TODAY && Array.isArray(v.products)) state.products = v.products;
+    if (v && v.date === TODAY && Array.isArray(v.products)) { state.products = v.products; state.mode = v.mode === "1" ? "1" : "2"; }
   } catch (e) {}
 }
 
 // ---------------- 描画 ----------------
 function qtyNum(r) { const n = parseInt(r.qty, 10); return n > 0 ? n : 0; }
+// 追加モードは1以上の行だけ、上書きモードは0も対象（空欄は対象外）
+function isTarget(r) { return isOver() ? String(r.qty) !== "" && !isNaN(parseInt(r.qty, 10)) : qtyNum(r) > 0; }
+function overStock(r) { const st = stockOf(r.sku); return !isOver() && qtyNum(r) > 0 && st !== null && qtyNum(r) > st; }
 function stockOf(sku) { return sku && TS[sku] ? TS[sku][0] : null; }
 
 function rowHtml(p, pi, r, ri) {
-  const st = stockOf(r.sku), q = qtyNum(r);
-  const over = q > 0 && st !== null && q > st;
+  const st = stockOf(r.sku), has = isTarget(r);
+  const over = overStock(r);
   let note = "";
   if (!r.sku) note = `<span class="note">商品コードが分かりません</span>`;
   else if (HAS_TS && !TS[r.sku]) note = `<span class="note">テンポスターに無い商品コード</span>`;
@@ -158,13 +180,17 @@ function rowHtml(p, pi, r, ri) {
     <td class="opt">${esc(r.opt)}</td>
     <td class="sku">${skuCell}${note}</td>
     <td class="r stock ${st === 0 ? "zero" : ""}">${st === null ? "—" : fmt(st)}</td>
-    <td class="r"><input class="qty ${q ? "has" : ""} ${over ? "over" : ""}" data-p="${pi}" data-r="${ri}" inputmode="numeric" value="${esc(r.qty)}" placeholder="0"
+    <td class="r"><input class="qty ${has ? "has" : ""} ${over ? "over" : ""}" data-p="${pi}" data-r="${ri}" inputmode="numeric" value="${esc(r.qty)}" placeholder="0"
          title="${over ? "テンポスターの在庫より多く下げようとしています" : ""}"></td>
     <td>${r.t === "m" ? `<button class="icon" data-act="delrow" data-p="${pi}" data-r="${ri}" title="この行を消す">✕</button>` : ""}</td>
   </tr>`;
 }
+function ptotalHtml(total, n) {
+  if (isOver()) return n ? `<span class="ptotal">${n}SKUを上書き</span>` : "";
+  return total ? `<span class="ptotal">計 <b>${fmt(total)}</b> 個</span>` : "";
+}
 function cardHtml(p, pi) {
-  const total = p.rows.reduce((a, r) => a + qtyNum(r), 0);
+  const total = p.rows.reduce((a, r) => a + qtyNum(r), 0), nTarget = p.rows.filter(isTarget).length;
   const name = NAMES[p.base] || "";
   const badge = !p.code ? "" : p.src === "r" ? `<span class="badge ok">楽天の選択肢</span>`
     : p.src === "t" ? `<span class="badge ts">楽天に無し：テンポスターの属性で表示</span>`
@@ -172,7 +198,7 @@ function cardHtml(p, pi) {
   let body = "";
   if (p.rows.length) {
     let tsHead = false;
-    body = `<table class="rows"><tr><th>選択肢</th><th>商品コード</th><th class="r">テンポスター在庫</th><th class="r">下げる数量</th><th></th></tr>` +
+    body = `<table class="rows"><tr><th>選択肢</th><th>商品コード</th><th class="r">テンポスター在庫</th><th class="r">${isOver() ? "上書き後の在庫数" : "下げる数量"}</th><th></th></tr>` +
       p.rows.map((r, ri) => {
         let sep = "";
         if (r.t === "t" && !tsHead && p.src === "r") { tsHead = true; sep = `<tr class="sep"><td colspan="5">楽天の選択肢に無いテンポスターのSKU</td></tr>`; }
@@ -187,7 +213,8 @@ function cardHtml(p, pi) {
       <input class="code" data-p="${pi}" value="${esc(p.code)}" placeholder="品番">
       ${badge}
       <span class="pname">${esc(name)}</span>
-      ${total ? `<span class="ptotal">計 <b>${fmt(total)}</b> 個</span>` : ""}
+      ${ptotalHtml(total, nTarget)}
+      ${p.rows.length ? `<span class="fill" title="この商品の全行に同じ数を入れます（入っている数も置き換えます）"><input class="fillv" data-p="${pi}" inputmode="numeric" placeholder="数"><button class="small" data-act="fillp" data-p="${pi}">全部に入れる</button></span>` : ""}
       ${p.code ? `<button class="small del" data-act="delprod" data-p="${pi}">この商品を削除</button>` : ""}
     </div>
     ${body}
@@ -211,14 +238,30 @@ function renderBar() {
   let skus = 0, total = 0, prods = 0;
   state.products.forEach(p => {
     let any = false;
-    p.rows.forEach(r => { const q = qtyNum(r); if (q) { skus++; total += q; any = true; } });
+    p.rows.forEach(r => { if (isTarget(r)) { skus++; total += qtyNum(r); any = true; } });
     if (any) prods++;
   });
-  $("summary").textContent = total ? `${prods}商品・${skus}SKU・合計 ${fmt(total)} 個を下げる` : "まだ数量が入っていません";
+  $("summary").textContent = !skus ? "まだ数量が入っていません"
+    : isOver() ? `${prods}商品・${skus}SKUの在庫数を上書き` : `${prods}商品・${skus}SKU・合計 ${fmt(total)} 個を下げる`;
+  $("mode").value = state.mode;
+  $("modeBox").classList.toggle("m1", isOver());
+  $("btnCsv").textContent = isOver() ? "⬇ 在庫上書きCSV" : "⬇ 在庫下げCSV";
   $("status").textContent = [STATUS, HAS_TS ? `テンポスター在庫 ${TSD.latest || ""} 時点` : "テンポスター在庫データなし"].join("　／　");
 }
 
 // ---------------- 入力 ----------------
+function updateTotal(pi) {
+  const p = state.products[pi];
+  const head = document.querySelector(`.card[data-p="${pi}"] .head`);
+  if (!head) return;
+  const old = head.querySelector(".ptotal");
+  const tmp = document.createElement("span");
+  tmp.innerHTML = ptotalHtml(p.rows.reduce((a, x) => a + qtyNum(x), 0), p.rows.filter(isTarget).length);
+  const nu = tmp.firstElementChild;
+  if (old && nu) old.replaceWith(nu);
+  else if (old) old.remove();
+  else if (nu) head.insertBefore(nu, head.querySelector(".fill") || head.querySelector(".del"));
+}
 function setCode(pi, code) {
   const p = state.products[pi];
   code = String(code || "").trim();
@@ -258,15 +301,10 @@ document.addEventListener("input", e => {
   if (v !== el.value) el.value = v;
   const pi = +el.dataset.p, r = state.products[pi].rows[+el.dataset.r];
   r.qty = v;
-  const st = stockOf(r.sku), q = qtyNum(r);
-  el.classList.toggle("has", q > 0);
-  el.classList.toggle("over", q > 0 && st !== null && q > st);
+  el.classList.toggle("has", isTarget(r));
+  el.classList.toggle("over", overStock(r));
   el.title = el.classList.contains("over") ? "テンポスターの在庫より多く下げようとしています" : "";
-  const tot = state.products[pi].rows.reduce((a, x) => a + qtyNum(x), 0);
-  const head = document.querySelector(`.card[data-p="${pi}"] .head`);
-  let pt = head.querySelector(".ptotal");
-  if (tot && !pt) { pt = document.createElement("span"); pt.className = "ptotal"; head.insertBefore(pt, head.querySelector(".del")); }
-  if (pt) { if (tot) pt.innerHTML = `計 <b>${fmt(tot)}</b> 個`; else pt.remove(); }
+  updateTotal(pi);
   save(); renderBar();
 });
 document.addEventListener("keydown", e => {
@@ -303,7 +341,64 @@ document.addEventListener("click", e => {
     if (ins.length) ins[ins.length - 1].focus();
   }
   if (b.dataset.act === "delrow") { p.rows.splice(+b.dataset.r, 1); save(); renderCard(pi); }
+  if (b.dataset.act === "fillp") {
+    const inp = document.querySelector(`input.fillv[data-p="${pi}"]`);
+    const v = normNum(inp ? inp.value : "");
+    if (v === null) { alert("入れる数を半角数字で入れてください。"); inp && inp.focus(); return; }
+    p.rows.forEach(r => r.qty = v);
+    save(); renderCard(pi);
+  }
 });
+function normNum(v) {
+  v = String(v || "").replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).trim();
+  return /^\d+$/.test(v) ? String(parseInt(v, 10)) : null;
+}
+document.addEventListener("keydown", e => {   // 一括入力欄で Enter ＝ ボタンを押す
+  const el = e.target;
+  if (e.key !== "Enter" || e.isComposing) return;
+  if (el.classList.contains("fillv")) { e.preventDefault(); document.querySelector(`button[data-act="fillp"][data-p="${el.dataset.p}"]`).click(); }
+  if (el.id === "fillAllVal") { e.preventDefault(); $("fillAll").click(); }
+});
+$("fillAll").onclick = () => {
+  const v = normNum($("fillAllVal").value);
+  if (v === null) { alert("入れる数を半角数字で入れてください。"); $("fillAllVal").focus(); return; }
+  const n = state.products.reduce((a, p) => a + p.rows.length, 0);
+  if (!n) { alert("先に品番を入れてください。"); return; }
+  if (!confirm(`全商品の全行（${n}行）に「${v}」を入れます。入っている数も置き換えます。よろしいですか？`)) return;
+  state.products.forEach(p => p.rows.forEach(r => r.qty = v));
+  save(); renderAll();
+};
+$("mode").onchange = () => {
+  state.mode = $("mode").value === "1" ? "1" : "2";
+  save(); renderAll();
+};
+$("btnBulk").onclick = () => {
+  const pnl = $("bulkPanel"), show = pnl.style.display === "none";
+  pnl.style.display = show ? "" : "none";
+  if (show) { $("bulkMsg").textContent = ""; $("bulkText").focus(); }
+};
+$("bulkClose").onclick = () => { $("bulkPanel").style.display = "none"; };
+$("bulkAdd").onclick = () => {
+  const codes = [], seen = new Set(state.products.filter(p => p.code).map(p => p.code));
+  let dup = 0;
+  $("bulkText").value.split(/[\r\n\t,]+/).map(x => x.trim()).filter(Boolean).forEach(c => {
+    if (seen.has(c)) { dup++; return; }
+    seen.add(c); codes.push(c);
+  });
+  if (!codes.length) { $("bulkMsg").textContent = dup ? "すべて入力済みの品番でした。" : "品番が入っていません。"; return; }
+  state.products = state.products.filter(p => p.code);   // 最後の空の欄は外してから足す
+  const firstNew = state.products.length, ng = [];
+  codes.forEach(c => {
+    const b = buildRows(c);
+    state.products.push({ code: c, rows: b.rows, src: b.src, base: b.base });
+    if (b.src === "none") ng.push(c);
+  });
+  save(); renderAll();
+  $("bulkText").value = "";
+  $("bulkMsg").innerHTML = `${codes.length}件追加しました` + (dup ? `（入力済みの ${dup}件は飛ばしました）` : "") +
+    (ng.length ? `<br><span style="color:#b3261e">見つからない品番：${esc(ng.slice(0, 20).join("、"))}${ng.length > 20 ? ` ほか${ng.length - 20}件` : ""}</span>` : "");
+  focusFirstQty(firstNew);
+};
 $("btnClear").onclick = () => {
   if (state.products.some(p => p.code) && !confirm("入力した内容をすべて消しますか？")) return;
   state.products = []; save(); renderAll(); focusNewCode();
@@ -322,11 +417,11 @@ function downloadBlob(blob, name) {
 const csvCell = v => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
 $("btnCsv").onclick = async () => {
   const items = [];
-  state.products.forEach(p => p.rows.forEach(r => { if (qtyNum(r)) items.push({ p, r }); }));
-  if (!items.length) { alert("数量が入力された行がありません。"); return; }
+  state.products.forEach(p => p.rows.forEach(r => { if (isTarget(r)) items.push({ p, r }); }));
+  if (!items.length) { alert(isOver() ? "在庫数が入力された行がありません。" : "数量が入力された行がありません。"); return; }
   const bad = items.filter(x => !x.r.sku || (HAS_TS && !TS[x.r.sku]));
   const ok = items.filter(x => !bad.includes(x));
-  const over = ok.filter(x => { const st = stockOf(x.r.sku); return st !== null && qtyNum(x.r) > st; });
+  const over = ok.filter(x => overStock(x.r));
   if (bad.length) {
     alert("以下の行はテンポスターの商品コードが分からないため、CSVから除きます。\n\n" +
       bad.slice(0, 20).map(x => `${x.p.code}　${x.r.opt}　${x.r.sku || "（商品コードなし）"}`).join("\n") +
@@ -336,25 +431,32 @@ $("btnCsv").onclick = async () => {
   if (over.length && !confirm("テンポスターの在庫より多く下げる行があります（下げた後の在庫がマイナスになります）。\n\n" +
       over.slice(0, 15).map(x => `${x.r.sku}　在庫 ${stockOf(x.r.sku)} → 下げる数量 ${qtyNum(x.r)}`).join("\n") +
       (over.length > 15 ? `\n...他 ${over.length - 15} 件` : "") + "\n\nこのままCSVを作りますか？")) return;
-  const byCode = new Map();   // 同じ商品コードが複数の行にある場合は合算
-  ok.forEach(x => byCode.set(x.r.sku, (byCode.get(x.r.sku) || 0) + qtyNum(x.r)));
-  const text = "商品コード,想定在庫数\n" + [...byCode].map(([c, q]) => `${csvCell(c)},-${q}`).join("\n");
+  // 同じ商品コードが複数の行にある場合：追加は合算、上書きは数が違えば確認して後の行を使う
+  const byCode = new Map(), clash = [];
+  ok.forEach(x => {
+    const q = qtyNum(x.r);
+    if (!byCode.has(x.r.sku)) byCode.set(x.r.sku, q);
+    else if (isOver()) { if (byCode.get(x.r.sku) !== q) clash.push(x.r.sku); byCode.set(x.r.sku, q); }
+    else byCode.set(x.r.sku, byCode.get(x.r.sku) + q);
+  });
+  if (clash.length && !confirm("同じ商品コードに違う在庫数が入っています。後の行の数を使います。\n\n" + [...new Set(clash)].slice(0, 15).join("\n") + "\n\nこのままCSVを作りますか？")) return;
+  const mode = isOver() ? "1" : "2";
+  const text = "商品コード,想定在庫数,更新モード\n" + [...byCode].map(([c, q]) => `${csvCell(c)},${isOver() ? q : -q},${mode}`).join("\n");
   let blob;
-  try {
+  const bodyText = text.slice(text.indexOf("\n"));
+  if (!/[^\x00-\x7F]/.test(bodyText)) {
+    // 商品コードは英数字だけなので、見出し（Shift-JISのバイト列）＋本文（英数字）で作る。外部ライブラリ不要
+    const head = [0x8f,0xa4,0x95,0x69,0x83,0x52,0x81,0x5b,0x83,0x68,0x2c,0x91,0x7a,0x92,0xe8,0x8d,0xdd,0x8c,0xc9,0x90,0x94,0x2c,0x8d,0x58,0x90,0x56,0x83,0x82,0x81,0x5b,0x83,0x68];
+    blob = new Blob([new Uint8Array(head), new TextEncoder().encode(bodyText)], { type: "text/csv" });
+  } else try {
     await loadScript("https://cdn.jsdelivr.net/npm/encoding-japanese@2.2.0/encoding.min.js");
     const sjis = Encoding.convert(Encoding.stringToCode(text), { to: "SJIS", from: "UNICODE" });
     blob = new Blob([new Uint8Array(sjis)], { type: "text/csv" });
   } catch (e) {
-    // ライブラリを読み込めない場合：見出しだけShift-JISのバイト列を直接書き、商品コード（英数字）はそのまま書く
-    if (/[^\x00-\x7F]/.test(text.split("\n").slice(1).join("\n"))) {
-      alert("Shift-JIS変換の準備ができなかったため、UTF-8（BOM付き）で出力します。"); blob = new Blob(["﻿" + text], { type: "text/csv" });
-    } else {
-      const head = [0x8f,0xa4,0x95,0x69,0x83,0x52,0x81,0x5b,0x83,0x68,0x2c,0x91,0x7a,0x92,0xe8,0x8d,0xdd,0x8c,0xc9,0x90,0x94];
-      const rest = new TextEncoder().encode("\n" + text.split("\n").slice(1).join("\n"));
-      blob = new Blob([new Uint8Array(head), rest], { type: "text/csv" });
-    }
+    alert("Shift-JIS変換の準備ができなかったため、UTF-8（BOM付き）で出力します。");
+    blob = new Blob(["\ufeff" + text], { type: "text/csv" });
   }
-  downloadBlob(blob, `在庫下げ_手入力_${TODAY.replace(/-/g, "")}.csv`);
+  downloadBlob(blob, `${isOver() ? "在庫上書き" : "在庫下げ"}_手入力_${TODAY.replace(/-/g, "")}.csv`);
 };
 
 load();
