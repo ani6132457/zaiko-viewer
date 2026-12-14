@@ -204,11 +204,33 @@ def _save_cache_file(data, fetched_at):
 # --------------------------------------------------------------
 # 裏で取得して持っておく（画面をブロックしない）
 # --------------------------------------------------------------
+# メモリ節約のため、楽天データはPythonの辞書のままでは持たず、画面にそのまま渡せるJSON文字列にして持つ。
+#   json_full：SKU番号あり（在庫下げCSV作成用）、json_nos：SKU番号なし（値札シール用）
+#   画面のHTMLも、データ・状態表示・日付が同じ間は作り直さずに使い回す（html_cache）。
+def _to_json(v) -> str:
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def _set_data(store, data, fetched_at):
+    if data is None:
+        full = nos = None
+        count, has_sku = 0, False
+    else:
+        count = len(data)
+        has_sku = any("s" in v for v in list(data.values())[:50])
+        full = _to_json(data)
+        nos = _to_json({k: {"a": v.get("a", []), "v": v.get("v", [])} for k, v in data.items()})
+    store.update(json_full=full, json_nos=nos, count=count, has_sku=has_sku, fetched_at=fetched_at,
+                 ver=store.get("ver", 0) + 1, html_cache={})
+
+
 @st.cache_resource
 def _store():
+    store = {"fetching": False, "error": None, "progress": (0, None), "lock": threading.Lock()}
     data, fetched_at = _load_cache_file()
-    return {"data": data, "fetched_at": fetched_at, "fetching": False, "error": None,
-            "progress": (0, None), "lock": threading.Lock()}
+    _set_data(store, data, fetched_at)
+    del data   # 辞書は捨てて、文字列だけ残す
+    return store
 
 
 def _worker(store, auth_header):
@@ -218,10 +240,10 @@ def _worker(store, auth_header):
             store["progress"] = (done, total)
         data = fetch_all_variations(auth_header, progress=_progress)
         now = datetime.now(JST)
-        store["data"] = data
-        store["fetched_at"] = now
-        store["error"] = None
         _save_cache_file(data, now)
+        _set_data(store, data, now)
+        store["error"] = None
+        del data
     except Exception as e:  # noqa: BLE001
         store["error"] = str(e)
     finally:
@@ -246,33 +268,24 @@ def _ensure_fetch(auth_header, force=False):
 # --------------------------------------------------------------
 # 画面
 # --------------------------------------------------------------
-def build_html(var_map, status_text) -> str:
+def build_html(var_map_json, status_text) -> str:
+    """var_map_json：楽天データのJSON文字列（無いときは None）"""
     with open(HTML_PATH, "r", encoding="utf-8") as f:
         page = f.read()
     def js(v):
         return json.dumps(v, ensure_ascii=False).replace("</", "<\\/")
     return (
-        page.replace("__VAR_MAP__", js(var_map or {}))
+        page.replace("__VAR_MAP__", var_map_json or "{}")
         .replace("__CATEGORIES__", js(CATEGORIES))
         .replace("__STATUS__", js(status_text))
         .replace("__TODAY__", js(datetime.now(JST).strftime("%Y-%m-%d")))
     )
 
 
-def _strip_sku(var_map):
-    """値札シール用：SKU番号（"s"）を除いた軽いデータ。同じ取得結果には同じものを使い回す。"""
-    store = _store()
-    cache = store.get("_nos")
-    if cache and cache[0] is var_map:
-        return cache[1]
-    out = None if var_map is None else {k: {"a": v.get("a", []), "v": v.get("v", [])} for k, v in var_map.items()}
-    store["_nos"] = (var_map, out)
-    return out
-
-
-def _rakuten_tab(auth_header_func, key, make_html, height, need_sku=False):
+def _rakuten_tab(auth_header_func, key, make_html, height, need_sku=False, extra_key=""):
     """楽天データを使うタブの共通部分：裏での取得・状態表示・画面の埋め込み。
-    make_html(var_map, status_text) で画面のHTMLを作る。need_sku=True のときはSKU番号が入ったデータが必要。"""
+    make_html(var_map_json, status_text) で画面のHTMLを作る（var_map_json は楽天データのJSON文字列か None）。
+    need_sku=True のときはSKU番号が入ったデータが必要。"""
     auth = auth_header_func()
     if auth is None:
         st.error("楽天APIの認証情報（[rakuten] service_secret / license_key）が設定されていません。")
@@ -294,7 +307,8 @@ def _rakuten_tab(auth_header_func, key, make_html, height, need_sku=False):
                 _ensure_fetch(auth, force=True)
                 st.rerun()  # 取得の進み具合を見るため、アプリ全体を1回だけ再実行
         # SKU番号を持っていない古い形式のデータか
-        has_sku = bool(s["data"]) and any("s" in v for v in list(s["data"].values())[:50])
+        has_data = s["json_full"] is not None
+        has_sku = has_data and s["has_sku"]
         with c2:
             if s["fetching"]:
                 done, total = s["progress"]
@@ -302,28 +316,37 @@ def _rakuten_tab(auth_header_func, key, make_html, height, need_sku=False):
                 if need_sku and not has_sku:
                     old = "（取得が終わるまでは、テンポスターの在庫データから選択肢を出します）"
                 else:
-                    old = "（前回のデータで入力できます）" if s["data"] else "（取得が終わるまで2段目は手入力になります）"
+                    old = "（前回のデータで入力できます）" if has_data else "（取得が終わるまで2段目は手入力になります）"
                 st.info(f"楽天から全商品の選択肢を取得中です… {prog}　数分かかります{old}")
             elif s["error"]:
                 st.error(f"楽天データの取得に失敗しました。{s['error']}")
-            elif s["data"] is not None:
+            elif has_data:
                 nxt = s["fetched_at"] + timedelta(days=CACHE_DAYS)
                 st.caption(
-                    f"楽天データ：{len(s['data']):,}商品（{s['fetched_at']:%m/%d %H:%M} 取得・次回の自動更新 {nxt:%m/%d}ごろ）。"
+                    f"楽天データ：{s['count']:,}商品（{s['fetched_at']:%m/%d %H:%M} 取得・次回の自動更新 {nxt:%m/%d}ごろ）。"
                     "新商品が出ないときは「楽天データを更新」を押してください（数分かかります）。"
                 )
 
-        data = s["data"]
-        if need_sku and data is not None and not has_sku:
-            data = None   # SKU番号の無いデータでは在庫下げCSVを作れない
-        if data is None and s["fetching"]:
+        data_json = s["json_full"] if need_sku else s["json_nos"]
+        if need_sku and not has_sku:
+            data_json = None   # SKU番号の無いデータでは在庫下げCSVを作れない
+        if data_json is None and s["fetching"]:
             status = "楽天データ取得中…"
-        elif data is None:
+        elif data_json is None:
             status = "楽天データなし"
         else:
-            status = f"楽天データ {len(data):,}商品"
+            status = f"楽天データ {s['count']:,}商品"
 
-        components.html(make_html(data if need_sku else _strip_sku(data), status), height=height, scrolling=True)
+        # 同じデータ・状態・日付なら、前に作ったHTMLを使い回す（大きな文字列を毎回作らない）
+        ck = (key, s["ver"], status, datetime.now(JST).strftime("%Y-%m-%d"), extra_key)
+        cache = s["html_cache"]
+        page = cache.get(ck)
+        if page is None:
+            for k in [k for k in cache if k[0] == key]:
+                del cache[k]   # このタブの古いHTMLは捨てる
+            page = make_html(data_json, status)
+            cache[ck] = page
+        components.html(page, height=height, scrolling=True)
 
     _body()
 
@@ -347,16 +370,18 @@ def render_stockdown_tab(auth_header_func, ts_payload_json: str):
         st.error("『zaiko_sage.html』が見つかりません。app.py と同じフォルダに置いてください。")
         return
 
-    def _make(var_map, status):
+    def _make(var_map_json, status):
         with open(SAGE_HTML_PATH, "r", encoding="utf-8") as f:
             page = f.read()
         def js(v):
             return json.dumps(v, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
         return (
-            page.replace("__VAR_MAP__", js(var_map or {}))
+            page.replace("__VAR_MAP__", var_map_json or "{}")
             .replace("__TS_DATA__", ts_payload_json.replace("</", "<\\/"))
             .replace("__STATUS__", js(status))
             .replace("__TODAY__", js(datetime.now(JST).strftime("%Y-%m-%d")))
         )
 
-    _rakuten_tab(auth_header_func, "sage", _make, 1500, need_sku=True)
+    import hashlib
+    ts_key = hashlib.md5(ts_payload_json.encode("utf-8")).hexdigest()   # テンポスターのデータが変わったらHTMLを作り直す
+    _rakuten_tab(auth_header_func, "sage", _make, 1500, need_sku=True, extra_key=ts_key)

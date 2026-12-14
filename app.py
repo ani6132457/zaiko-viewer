@@ -1110,7 +1110,7 @@ def build_fba_compare_payload(paths_with_mtime: tuple, latest_ymd: str, trend_st
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=1)   # 大きな文字列なので、呼ぶたびに複製しないよう cache_resource（最新の1つだけ持つ）
 def build_stockdown_payload(paths_with_mtime: tuple, latest_ymd: str) -> str:
     """在庫下げCSV作成タブに渡すテンポスターのデータ（JSON文字列）。
     {"ts": {商品コード: [現在庫, 商品基本コード, 属性1名, 属性2名]}, "names": {商品基本コード: 商品名}, "latest": "YYYY-MM-DD"}"""
