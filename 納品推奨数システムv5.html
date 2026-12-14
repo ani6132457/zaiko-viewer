@@ -2858,6 +2858,71 @@ function downloadGroupCSV(name) {
   downloadCsvString(buildGroupCsvString(rows), `通常_納品グループ_${label}_${dateStr}.csv`);
 }
 
+// ── ピッキングリスト印刷（グループごと）──
+// Amazonのピッキングリストと取り違えないよう、見た目を変えている（太枠の「ZOZO」見出し・二重線の表見出し・横向き）。
+// インク節約のため、黒の塗りつぶしは使わない。
+// 並びはメーカー品番順。品番（メーカー品番の「-」より前）が変わるたびに 白⇔グレー を切り替える（モノクロ印刷用）。
+function printZozoPickingList(name) {
+  const label = name === '__none__' ? '未グループ' : name;
+  const rows = data.filter(r => r.deliveryQty > 0 && (name === '__none__' ? !r.group : r.group === name));
+  if (!rows.length) { alert(`「${label}」に納品数が入力された行がありません。`); return; }
+  const baseOf = r => (String(r.maker_no || '').split('-')[0] || r.brand_no || r.cs_no || '').trim();
+  rows.sort((a, b) => baseOf(a).localeCompare(baseOf(b)) || String(a.maker_no || '').localeCompare(String(b.maker_no || '')) ||
+    String(a.cs_no || '').localeCompare(String(b.cs_no || '')));
+  let band = false, prev = null;
+  const total = rows.reduce((s, r) => s + (r.deliveryQty || 0), 0);
+  const body = rows.map(r => {
+    const b = baseOf(r);
+    if (prev !== null && b !== prev) band = !band;
+    prev = b;
+    return `<tr${band ? ' class="band"' : ''}><td class="chk"></td><td class="name">${esc(r.name)}</td><td class="mono">${esc(r.brand_no)}</td>` +
+      `<td>${esc(r.color)}</td><td>${esc(r.size)}</td><td class="mono">${esc(r.cs_no)}</td><td class="qty">${r.deliveryQty}</td><td class="mono">${esc(r.maker_no)}</td></tr>`;
+  }).join('');
+  const d = new Date();
+  const ds = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+  const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>ZOZOピッキングリスト_${esc(label)}</title><style>
+    @page { size: A4 landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Yu Gothic", "游ゴシック", "Hiragino Sans", "Meiryo", sans-serif; color: #000; font-size: 10pt;
+           -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .banner { display: flex; align-items: center; gap: 14px; border: 2.5px solid #000; padding: 5px 12px; }
+    .banner .mall { font-size: 22pt; font-weight: 900; letter-spacing: 0.08em; border: 2.5px solid #000; padding: 0 10px; line-height: 1.3; }
+    .banner .ttl { font-size: 15pt; font-weight: 700; }
+    .meta { display: flex; gap: 24px; align-items: baseline; border: 2px solid #000; border-top: none; padding: 5px 12px; margin-bottom: 6px; font-size: 11pt; }
+    .meta b { font-size: 14pt; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    thead { display: table-header-group; }
+    th { background: #fff; color: #000; font-weight: 900; padding: 4px 5px; border: 1px solid #000; border-top: 2px solid #000; border-bottom: 3px double #000; text-align: left; font-size: 9.5pt; }
+    td { border: 1px solid #555; padding: 4px 5px; vertical-align: middle; word-break: break-all; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    tr.band td { background: #dcdcdc; }
+    td.mono { font-family: Consolas, "Courier New", monospace; }
+    td.qty, th.qty { text-align: right; font-weight: 900; font-size: 12pt; }
+    td.chk { text-align: center; }
+    td.chk::before { content: ""; display: inline-block; width: 4mm; height: 4mm; border: 1.2px solid #000; background: #fff; }
+  </style></head><body>
+    <div class="banner"><span class="mall">ZOZO</span><span class="ttl">納品ピッキングリスト</span></div>
+    <div class="meta"><span>グループ：<b>${esc(label)}</b></span><span>作成日：${ds}</span><span>${rows.length}行</span><span>総数：<b>${total}</b> 点</span></div>
+    <table>
+      <colgroup><col style="width:4%"><col style="width:27%"><col style="width:10%"><col style="width:12%"><col style="width:8%"><col style="width:14%"><col style="width:7%"><col style="width:18%"></colgroup>
+      <thead><tr><th>✓</th><th>商品名</th><th>ブランド品番</th><th>カラー</th><th>サイズ</th><th>CS品番</th><th class="qty">数量</th><th>メーカー品番</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>
+  </body></html>`;
+  let pf = document.getElementById('zozoPickFrame');
+  if (pf) pf.remove();
+  pf = document.createElement('iframe');
+  pf.id = 'zozoPickFrame';
+  pf.setAttribute('aria-hidden', 'true');
+  pf.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+  pf.onload = () => {
+    try { pf.contentWindow.focus(); pf.contentWindow.print(); }
+    catch (e) { alert('印刷を開始できませんでした：' + e.message); }
+  };
+  pf.srcdoc = html;
+  document.body.appendChild(pf);
+}
+
 function renderGroupPanel() {
   const sel = document.getElementById('assign-group-select');
   if (sel) {
@@ -2882,6 +2947,7 @@ function renderGroupPanel() {
         ${esc(label)} <span style="font-weight:400;color:var(--text-muted)">（${count}件）</span>${active ? ' ✓ 表示中' : ''}
       </span>
       <button onclick="downloadGroupCSV('${key}')" style="border:1px solid ${color};background:${color};color:#fff;border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">⬇ CSVダウンロード</button>
+      <button onclick="printZozoPickingList('${key}')" title="このグループの納品数でピッキングリストを印刷します" style="border:1px solid ${color};background:var(--surface);color:${color};border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;">🖨 ピッキングリスト</button>
       ${deletable ? `<button onclick="deleteGroupDef('${key}')" title="グループを削除" style="border:none;background:transparent;color:var(--text-muted);cursor:pointer;font-size:12px;padding:6px 8px;margin-left:4px;">削除</button>` : `<span style="width:52px;flex-shrink:0;"></span>`}
     </div>`;
   };
